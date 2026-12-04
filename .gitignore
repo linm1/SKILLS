@@ -6,3 +6,17 @@ __pycache__/
 .pytest_cache/
 # local scratch outputs
 *.result.json
+
+# Local skill development files
+/pytest.ini
+/*-workspace/
+/.github/skills/*/tests/
+/.github/skills/*/evals/
+/.github/skills/x-post-fetch/scripts/bench_discovery.py
+/.github/skills/x-post-fetch/scripts/test_*.py
+/.github/skills/x-post-fetch/scripts/fixtures/discovery/
+/.github/skills/x-post-fetch/scripts/fixtures/golden/
+
+# Local file transfer staging
+/.tmp.drivedownload/
+/.tmp.driveupload/

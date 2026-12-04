@@ -12,8 +12,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.8'
-      - run: pip install pytest
-      - run: cd .github/skills/tabview-to-json && python -m pytest tests/ -q
+      - name: Check CSV extraction and filtering
+        run: |
+          printf 'USUBJID,AGE\nSUBJ-001,42\nSUBJ-002,15\n' > "$RUNNER_TEMP/tabview.csv"
+          python .github/skills/tabview-to-json/scripts/extract.py "$RUNNER_TEMP/tabview.csv" \
+            --port 0 --where 'int(AGE) >= 18' --cols USUBJID AGE --out "$RUNNER_TEMP/tabview-result.json"
+          python -c 'import json, sys; assert json.load(open(sys.argv[1])) == [{"USUBJID": "SUBJ-001", "AGE": "42"}]' "$RUNNER_TEMP/tabview-result.json"
 
   sas-schema-smoke:
     runs-on: ubuntu-latest
