@@ -6,7 +6,7 @@ on:
 
 jobs:
   tabview-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,7 +20,7 @@ jobs:
           python -c 'import json, sys; assert json.load(open(sys.argv[1])) == [{"USUBJID": "SUBJ-001", "AGE": "42"}]' "$RUNNER_TEMP/tabview-result.json"
 
   sas-schema-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,7 +36,7 @@ jobs:
       - run: python -c "import json,sys; d=json.load(open('out.json')); assert d.get('success') is True, d; print('analyze OK')"
 
   setup-validation:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
