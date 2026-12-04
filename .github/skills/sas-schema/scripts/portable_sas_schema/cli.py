@@ -34,6 +34,14 @@ def _create_analyzer(*, threshold: float = 0.15, debug: bool = False):
     return SasSchemaAnalyzer(code_list_threshold=threshold, debug=debug)
 
 
+def _finalize_result(result: dict, args) -> dict:
+    if not args.schema_only:
+        return result
+    from .core.schema_only import to_schema_only
+
+    return to_schema_only(result)
+
+
 def _find_sas_files(root: str, recursive: bool, max_files: int = 0) -> list:
     found = []
     if recursive:
@@ -52,7 +60,7 @@ def _find_sas_files(root: str, recursive: bool, max_files: int = 0) -> list:
 
 async def _analyze_single(args) -> int:
     analyzer = _create_analyzer(threshold=args.threshold, debug=args.debug)
-    result = await analyzer.analyze_file(args.path, None)
+    result = _finalize_result(await analyzer.analyze_file(args.path, None), args)
 
     if args.output:
         _write_json(result, Path(args.output), args.indent)
@@ -82,7 +90,7 @@ async def _analyze_batch(args) -> int:
         if not file_path.name:
             continue
         out_path = file_path.with_suffix(".json")
-        _write_json(file_result, out_path, args.indent)
+        _write_json(_finalize_result(file_result, args), out_path, args.indent)
         written += 1
 
     successful = result.get("successful_analyses", 0)
@@ -191,6 +199,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output",
         metavar="FILE",
         help="Single-file mode: write JSON to this file instead of stdout",
+    )
+    p_analyze.add_argument(
+        "--schema-only",
+        action="store_true",
+        help="Omit row counts, unique counts, code list values and date match statistics",
     )
     p_analyze.add_argument("--debug", action="store_true", help="Enable verbose logging")
     p_analyze.set_defaults(func=_cmd_analyze)

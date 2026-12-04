@@ -7,8 +7,10 @@ Ready-to-use AI helper skills for VS Code Copilot Chat.
 - **tabview-to-json** — Turn a CSV or Excel (.xlsx/.xlsm) file into clean JSON data. Filter rows, pick columns, or view the table in your browser. No setup needed.
 - **sas-schema** — Inspect SAS (`.sas7bdat`) data files and get their structure and schema as JSON. Needs a one-time setup.
 - **qc-clinical-programming** — Independent QC for clinical-trial programming deliverables (SDTM, ADaM, TLFs, define.xml). No setup needed.
+- **spstack** — pstack for statistical programming: a self-verifying agent workflow for SDTM/ADaM/TLF work where subject data never reaches the model. Built on poteto's pstack (MIT); see `.github/skills/spstack/README.md`. No setup needed.
 - **finding-your-unknowns** — Surface gaps between a spec and the real codebase before implementing: bug fixes, feature scoping, UI/UX, backend tuning, mid-task checks, and pre/post-merge reviews. No setup needed.
 - **code-mode** — Batch multi-step file reads, searches, parallel shell probes, clean web extraction, and PDF/XLSX slicing into one bounded Python call to keep raw payloads out of context. Works on Python 3.8+ stdlib with no setup needed.
+- **x-post-fetch** — Retrieve and search public X posts, follow threads, and verify sources for numeric claims. Python 3 only.
 
 ## First-time setup
 

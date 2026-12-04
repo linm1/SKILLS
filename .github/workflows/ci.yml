@@ -34,6 +34,9 @@ jobs:
             https://raw.githubusercontent.com/Roche/pyreadstat/e23b1d8e56b155586cc562827972b6f7e30aab00/test_data/basic/sample.sas7bdat
       - run: python .github/skills/sas-schema/scripts/run_sas_schema.py analyze fixture.sas7bdat > out.json 2>/dev/null
       - run: python -c "import json,sys; d=json.load(open('out.json')); assert d.get('success') is True, d; print('analyze OK')"
+      - run: python .github/skills/sas-schema/scripts/run_sas_schema.py analyze fixture.sas7bdat --schema-only > out_so.json 2>/dev/null
+      - run: |
+          python -c "import json; t=open('out_so.json').read(); d=json.loads(t); assert d.get('success') is True, d; assert d.get('schema_only') is True, d; bad=[k for k in ('row_count','unique_count','code_list','match_count','match_percentage','partial_date_analysis','total_non_empty') if '\"'+k+'\"' in t]; assert not bad, bad; print('schema-only OK')"
 
   setup-validation:
     runs-on: ubuntu-24.04

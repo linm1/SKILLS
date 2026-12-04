@@ -25,7 +25,7 @@ The bundle targets **Python 3.8+ on Linux, macOS, or Windows**. The source uses 
 - Run or explain schema extraction without relying on a preinstalled `sas-schema` command
 - Choose between discovery, single-file analysis, and batch analysis
 - Hand off a portable analyze/list workflow to another user
-- Tune `--threshold`, `--recursive`, `--max-files`, `--indent`, `--output`, or `--debug`
+- Tune `--threshold`, `--recursive`, `--max-files`, `--indent`, `--output`, `--schema-only`, or `--debug`
 - Modify the bundled Python implementation instead of a separate source repository
 
 ## Procedure
@@ -59,6 +59,7 @@ The bundle targets **Python 3.8+ on Linux, macOS, or Windows**. The source uses 
 - Prefer single-file `analyze` with `--output` when the user wants one stable JSON artifact.
 - Prefer batch `analyze` only for directories, and cap scope with `--max-files` when the directory contents are uncertain.
 - Increase `--threshold` when too many columns are treated as categorical; decrease it when expected code lists are missing.
+- Use `--schema-only` whenever the JSON will be sent to an AI model: it drops `row_count`, `unique_count`, `code_list` values (replaced by `"has_code_list": true`), and date `match_*`/`partial_date_analysis` statistics so no subject-level data leaves the machine.
 - Use `--debug` only when diagnosing parser or metadata issues. Normal JSON consumers should ignore stderr.
 - If the user asks for MCP server features or SDTM Excel parsing, treat that as a separate expansion unless they explicitly want those modules bundled into this skill too.
 
