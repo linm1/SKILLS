@@ -74,7 +74,7 @@ The bundle targets **Python 3.8+ on Linux, macOS, or Windows**. The source uses 
 - The bundled runner works via `python ./scripts/run_sas_schema.py --help`.
 - The command matches the actual path type and requested outcome.
 - JSON from `--output`, or from stdout **with stderr separated**, parses cleanly and includes `"success"`. (In batch mode stderr carries a completion line; do not capture it into the JSON — see step 5.)
-- Batch runs create the expected `.json` files under the out dir (mirrored paths) and none in the data folder; the summary reports `out_dir`.
+- Batch runs create the expected `.json` files under the out dir (mirrored paths) and none in the data folder; the summary reports `out_dir` (left out, with `folder_path`, under `--schema-only`). An existing output file with more than one hard link is refused, not overwritten.
 - `file_path` / `folder_path` values in the JSON use OS-native separators (backslashes on Windows, forward slashes on Linux). Consumers should not assume a fixed separator.
 
 ## Notes

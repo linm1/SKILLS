@@ -209,7 +209,7 @@ def test_refusal_json_names_no_path(tmp_path, monkeypatch, capsys):
     assert str(tmp_path) not in error and "json" not in error
 
 
-def test_schema_only_summary_keeps_folder_names_only(tmp_path, monkeypatch, capsys):
+def test_schema_only_summary_names_no_folder(tmp_path, monkeypatch, capsys):
     data = _make_data(tmp_path, monkeypatch)
     out = tmp_path / "out"
 
@@ -217,8 +217,9 @@ def test_schema_only_summary_keeps_folder_names_only(tmp_path, monkeypatch, caps
 
     text = capsys.readouterr().out
     summary = json.loads(text)
-    assert (summary["folder_path"], summary["out_dir"], summary["schema_only"]) == ("data", "out", True)
-    assert str(tmp_path) not in text
+    assert summary["schema_only"] is True
+    assert "folder_path" not in summary and "out_dir" not in summary
+    assert "data" not in text
 
 
 def test_hard_link_in_out_dir_does_not_overwrite_data(tmp_path, monkeypatch):
@@ -229,10 +230,9 @@ def test_hard_link_in_out_dir_does_not_overwrite_data(tmp_path, monkeypatch):
     out.mkdir()
     os.link(str(keep), str(out / "dm.json"))
 
-    assert _run(["analyze", str(data), "--out-dir", str(out)]) == 0
+    assert _run(["analyze", str(data), "--out-dir", str(out)]) == 1
 
     assert keep.read_text(encoding="utf-8") == "made-up data"
-    assert json.loads((out / "dm.json").read_text(encoding="utf-8"))["success"] is True
 
 
 def test_guard_and_scan_use_the_same_folder_through_symlink_dotdot(tmp_path, monkeypatch):

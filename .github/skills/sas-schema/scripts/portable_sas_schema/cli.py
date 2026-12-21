@@ -118,12 +118,14 @@ async def _analyze_batch(args, data_dir: Path, out_dir: Path) -> int:
         if not file_path.name:
             continue
         out_path = _out_path(file_path, data_dir, out_dir)
-        if _is_inside(_resolved(out_path), _resolved(data_dir)):
+        # a hard link may share the data folder's file; refuse instead of truncating it
+        if _is_inside(_resolved(out_path), _resolved(data_dir)) or (
+            out_path.is_file() and out_path.stat().st_nlink > 1
+        ):
             print(f"Error: refusing to write {out_path} inside the analyzed folder", file=sys.stderr)
             refused_writes += 1
             continue
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.unlink(missing_ok=True)  # a hard link here must not truncate the file it shares
         _write_json(_finalize_result(file_result, args), out_path, args.indent)
         written += 1
 
@@ -144,7 +146,8 @@ async def _analyze_batch(args, data_dir: Path, out_dir: Path) -> int:
         "out_dir": str(out_dir),
     }
     if args.schema_only:  # folder names may carry study or site codes
-        summary.update(folder_path=data_dir.name, out_dir=out_dir.name, schema_only=True)
+        del summary["folder_path"], summary["out_dir"]
+        summary["schema_only"] = True
     _print_json(summary, args.indent)
 
     return 0 if failed == 0 and refused_writes == 0 else 1
