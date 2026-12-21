@@ -113,7 +113,7 @@ async def _analyze_batch(args, out_dir: Path) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     data_dir = _resolved(args.path)
     written = 0
-    failed_writes = 0
+    refused_writes = 0
     for file_result in result.get("results", []):
         file_path = Path(file_result.get("file_path", ""))
         if not file_path.name:
@@ -121,17 +121,17 @@ async def _analyze_batch(args, out_dir: Path) -> int:
         out_path = _out_path(file_path, Path(args.path), out_dir)
         if _is_inside(_resolved(out_path), data_dir):
             print(f"Error: refusing to write {out_path} inside the analyzed folder", file=sys.stderr)
-            failed_writes += 1
+            refused_writes += 1
             continue
         out_path.parent.mkdir(parents=True, exist_ok=True)
         _write_json(_finalize_result(file_result, args), out_path, args.indent)
         written += 1
 
     successful = result.get("successful_analyses", 0)
-    failed = result.get("failed_analyses", 0) + failed_writes
+    failed = result.get("failed_analyses", 0)
     print(
         f"Batch complete: {successful} succeeded, {failed} failed. "
-        f"{written} JSON files written.",
+        f"{written} JSON files written, {refused_writes} refused.",
         file=sys.stderr,
     )
     _print_json(
@@ -141,12 +141,13 @@ async def _analyze_batch(args, out_dir: Path) -> int:
             "successful_analyses": successful,
             "failed_analyses": failed,
             "json_files_written": written,
+            "refused_writes": refused_writes,
             "out_dir": str(out_dir),
         },
         args.indent,
     )
 
-    return 0 if failed == 0 else 1
+    return 0 if failed == 0 and refused_writes == 0 else 1
 
 
 def _cmd_analyze(args) -> int:

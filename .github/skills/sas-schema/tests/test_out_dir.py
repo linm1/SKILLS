@@ -161,14 +161,16 @@ def test_out_dir_with_single_file_errors(tmp_path, monkeypatch, capsys):
     assert not (tmp_path / "out").exists()
 
 
-def test_never_writes_into_data_folder_via_mirrored_path(tmp_path, monkeypatch):
+def test_never_writes_into_data_folder_via_mirrored_path(tmp_path, monkeypatch, capsys):
     # out-dir is the data folder's parent and a subfolder repeats the data folder's name
     data = _make_data(tmp_path, monkeypatch, ("data/dm.sas7bdat",))
     monkeypatch.chdir(tmp_path)
 
     code = _run(["analyze", str(data), "--out-dir", str(tmp_path)])
+    summary = json.loads(capsys.readouterr().out)
 
     assert code != 0
+    assert (summary["successful_analyses"], summary["failed_analyses"], summary["refused_writes"]) == (1, 0, 1)
     assert _all_files(data) == ["data/dm.sas7bdat"]
 
 
