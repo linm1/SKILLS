@@ -52,7 +52,7 @@ Rule owner names the place to cite: a reference file in the `qc-clinical-program
 
 ## Part C: Clinical
 
-- **C-01** SAS dates: a SAS date is days since 1960-01-01 (SAS day to Unix day: subtract 3653); a SAS datetime is seconds since 1960-01-01T00:00:00 (to Unix seconds: subtract 315619200). SAS datetimes carry no time zone: state the zone before converting, or the result is off by the UTC offset. Rule owner: SAS documentation on date and datetime values.
+- **C-01** SAS dates: a SAS date is days since 1960-01-01 (SAS day to Unix day: subtract 3653); a SAS datetime is seconds since 1960-01-01T00:00:00 (to Unix seconds: subtract 315619200). These subtractions give Unix seconds only if the SAS value is UTC. SAS datetimes carry no time zone: state the source zone and convert local time to UTC first, or the result is off by the UTC offset. Rule owner: SAS documentation on date and datetime values.
 - **C-02** SAS numeric missing: `.`, `._` and `.A` to `.Z` are different missing values and must not collapse silently; ascending sort order is `._` < `.` < `.A` < ... < `.Z` < any number. Rule owner: SAS documentation on missing values.
 - **C-03** SAS character missing: a blank, the text "NOT DONE" and a null are three different things; say which one each input and output uses. Rule owner: references/sdtm-business-rules.md.
 - **C-04** Character comparison: SAS ignores trailing blanks when comparing character values and Python or Rust do not; state which rule applies and test it. Rule owner: SAS documentation on comparison operators; references/sdtm-qc.md.

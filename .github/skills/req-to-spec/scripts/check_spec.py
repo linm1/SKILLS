@@ -41,18 +41,25 @@ VERIFY_CMD = re.compile(r"\b(?:pytest|python3? -m unittest|cargo test|npm test|n
 FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 
 
+def step_fence(line: str, fence: Optional[Tuple[str, int]]) -> Tuple[Optional[Tuple[str, int]], bool]:
+    """CommonMark-style fence tracking: return (open fence after this line, line is a fence marker)."""
+    m = FENCE.match(line)
+    if not m:
+        return fence, False
+    marker = (m.group(1)[0], len(m.group(1)))
+    if fence is None:
+        return marker, True
+    if marker[0] == fence[0] and marker[1] >= fence[1] and not line.strip().strip("`~"):
+        return None, True
+    return fence, False  # a shorter or different fence inside a block is content
+
+
 def split_sections(text: str) -> Tuple[str, Dict[int, Tuple[str, str]]]:
     """Return (preamble, {n: (heading title, body)}), ignoring `## ` lines inside code fences."""
     preamble, sections, current = [], {}, None
     fence = None  # (char, length) of the open fence
     for line in text.splitlines():
-        m = FENCE.match(line)
-        if m:
-            marker = (m.group(1)[0], len(m.group(1)))
-            if fence is None:
-                fence = marker
-            elif marker[0] == fence[0] and marker[1] >= fence[1] and not line.strip().strip("`~"):
-                fence = None
+        fence, m = step_fence(line, fence)
         head = None if fence or m else re.match(r"^##\s+(\d+)\.\s*(.*?)\s*$", line)
         if head:
             current = int(head.group(1))
@@ -82,15 +89,25 @@ def parse_checklist(text: str) -> Dict[str, List[str]]:
 def table_rows(body: str) -> List[List[str]]:
     rows, fence = [], None  # fenced fixtures may contain `|` lines; they are not table rows
     for line in body.splitlines():
-        m = FENCE.match(line)
-        if m:
-            fence = None if fence and m.group(1)[0] == fence else (fence or m.group(1)[0])
+        was_open = fence
+        fence, marker = step_fence(line, fence)
+        if marker or was_open:
             continue
         line = line.strip()
-        if not fence and line.startswith("|"):
+        if line.startswith("|"):
             cells = re.split(r"(?<!\\)\|", line.strip("|"))
             rows.append([c.strip() for c in cells])
     return rows
+
+
+def outside_fences(body: str) -> str:
+    keep, fence = [], None
+    for line in body.splitlines():
+        was_open = fence
+        fence, marker = step_fence(line, fence)
+        if not (marker or was_open):
+            keep.append(line)
+    return "\n".join(keep)
 
 
 def clean(cell: str) -> str:
@@ -197,14 +214,17 @@ def check_prompt(sections, escalated: List[str], errors: List[str]) -> None:
         errors.append("section 10: placeholder '%s' in the prompt; write the concrete value" % hit)
     if not VERIFY_CMD.search(block):
         errors.append("section 10: the prompt needs a verification command (pytest, cargo test, npm test, ...)")
-    sec8 = sections.get(8, ("", ""))[1]
-    start = block.lower().find("stop and ask")
-    ask = block[start:] if start >= 0 else ""
+    sec8 = outside_fences(sections.get(8, ("", ""))[1])
+    head = re.search(r"^\s*(?:#+\s*)?stop and ask\b.*$", block, re.I | re.M)
+    rest = block[head.end():] if head else ""
+    nxt = re.search(r"^\s*(?:#+\s*\S|done when\b)", rest, re.I | re.M)
+    ask_lines = (rest[:nxt.start()] if nxt else rest).splitlines()
     for i in escalated:
         q = re.search(r"\[ESCALATED\]\s*%s\s*:\s*(.+)" % re.escape(i), sec8)
         if not q:
             errors.append("section 8: add the line `- [ESCALATED] %s: question` for the Escalated ledger row" % i)
-        elif not re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(i), ask) or q.group(1).strip() not in ask:
+        elif not any(re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(i), ln) and q.group(1).strip() in ln
+                     for ln in ask_lines):
             errors.append("section 10: copy '%s: question' from section 8 verbatim under 'Stop and ask'" % i)
 
 

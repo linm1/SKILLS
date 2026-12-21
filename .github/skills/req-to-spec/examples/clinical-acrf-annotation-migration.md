@@ -55,7 +55,7 @@ Python is chosen because the work is XML and CSV handling with no third-party pa
 | `crosswalk.py` | Read and validate the crosswalk CSV |
 | `classify.py` | Text to kind (DOMAIN, VARIABLE, CT, OTHER) |
 | `migrate.py` | Decide the status and new page of each annotation |
-| `safe_write.py` | Check outputs, write temp files, rename them into place |
+| `safe_write.py` | Check outputs, write temp files, publish each with a hard link that fails if the target exists |
 
 Data flow:
 
@@ -190,7 +190,7 @@ Kind classification (applied to the stripped text; first match wins; full-string
 
 The kind never changes the status. A wrong kind only changes one report column.
 
-Output write rule: build both outputs in memory. Write each to a new temp file created with `tempfile.mkstemp` in the target folder (never a fixed name, so no existing file is touched). Publish each with `os.link(temp, target)`, which fails if the target exists at that moment, then delete the temp file. If any step fails, delete the temp files and any target this run already created, then exit 2. No existing file is ever replaced, even one that appears during the run.
+Output write rule: build both outputs in memory. Write each to a new temp file created with `tempfile.mkstemp` in the target folder (never a fixed name, so no existing file is touched). Publish each with `os.link(temp, target)`, which fails if the target exists at that moment, then delete the temp file. If any step fails, delete the temp files and any target this run already created, then exit 2. No existing file is ever replaced, even one that appears during the run. Both output folders must be on a file system with hard links (NTFS, ext4, APFS); on exFAT or FAT32 `os.link` fails and the run exits 2 with the message `output folder does not support hard links; choose an NTFS or ext4 folder`.
 
 ## 6. Data boundary and safety
 
@@ -341,9 +341,9 @@ Step 1 questions, asked in order of damage if guessed wrong. This run was non-in
 | A-06 | Idempotent rerun | Patched | §4, T-06 | Added: exit 2 and a message if an output exists; new test T-06 |
 | A-07 | Paths | Handled | §4 | pathlib, spaces allowed, relative to the current folder, file system decides case |
 | A-08 | Permissions | Handled | §4, T-14, T-20 | Unreadable input and missing output folder give exit 2 with a message |
-| A-09 | Partial failure | Patched | §5, T-20 | Added: check folders first, write temp files, rename both, clean up on failure; new test T-20 |
+| A-09 | Partial failure | Patched | §5, T-20 | Added: check folders first, write temp files, publish both with `os.link`, clean up on failure; new test T-20 |
 | A-10 | Destructive actions default to dry run | N/A | §6 | The tool never deletes, moves or overwrites; it refuses instead |
-| A-11 | Check-then-act drift | Patched | §5, T-06 | Added: second exists check right before each rename; the small remaining gap is marked as a shortcut |
+| A-11 | Check-then-act drift | Patched | §5, T-06 | Added: publish with `os.link`, which fails if the target exists at that moment, so no check-then-act gap remains |
 | A-12 | Streams | Handled | §4, T-01 | stdout one summary line, stderr for all messages |
 | A-13 | Exit codes | Handled | §4, T-03 | Table with 0, 1, 2, 3 |
 | A-14 | Dates and time zones | N/A | §6 | The tool reads and writes no timestamps; date attributes of annotations are copied as text |

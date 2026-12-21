@@ -139,6 +139,17 @@ class CheckSpecTests(unittest.TestCase):
         spec = spec.replace("| A-01 | edge case | Handled | §5, T-01 |", "| A-01 | edge case | Handled | §5, T-09 |")
         self.assertFails(spec, "T-09")
 
+    def test_escalated_must_be_under_stop_and_ask_heading(self):
+        spec = build(overrides={"A-02": ("Escalated", "", "q")},
+                     prompt="If unsure, stop and ask.\nA-02: which default?\nStop and ask:\nNone\npytest")
+        self.assertFails(spec, "verbatim")
+
+    def test_shorter_fence_inside_longer_fence_stays_content(self):
+        fixture = "````text\n```\n| T-09 | fake |\n````\n\n## 8."
+        spec = build(tests=("T-01",)).replace("## 8.", fixture, 1)
+        spec = spec.replace("| A-01 | edge case | Handled | §5, T-01 |", "| A-01 | edge case | Handled | §5, T-09 |")
+        self.assertFails(spec, "T-09")
+
     def test_clinical_needs_synthetic_in_section6(self):
         self.assertFails(build("Clinical", "Python", sec6="Reads files."), "synthetic")
 
