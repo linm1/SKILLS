@@ -7,6 +7,7 @@ from .codelist_rules import (
     REASONS,
     ids_look_like_codes,
     is_allowed_name,
+    is_exact_name,
     label_says_identifier,
     name_reason,
     term_sort_key,
@@ -33,10 +34,10 @@ def _schema_only_date_analysis(analysis: Dict[str, Any]) -> Dict[str, Any]:
 def _term_shape_reason(name: str, label: Any, terms: list, is_date: bool) -> Optional[str]:
     if is_date or terms_look_like_dates(terms):
         return "date_time"
+    if not is_exact_name(name) and label_says_identifier(label):
+        return "identifier"
     if is_allowed_name(name):  # same exemption the analyzer gives, e.g. VISITNUM 101
         return None
-    if label_says_identifier(label):
-        return "identifier"
     if ids_look_like_codes(terms):
         return "id_like_values"
     if terms_look_like_results(terms):

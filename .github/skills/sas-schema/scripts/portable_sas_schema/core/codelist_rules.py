@@ -30,11 +30,14 @@ _CATEGORICAL_SUFFIXES = (
     "TESTCD|TEST|CAT|SCAT|SEV|SER|OUT|REL|ACN|STAT|REASND|NRIND|SPEC|LOC|LAT|METHOD|POS|FAST|BLFL|"
     "PRESP|OCCUR|TPT|TPTNUM|DECOD|BODSYS|CLSIG|ORRESU|STRESU"
 )
-_ALLOWED = re.compile(
+_EXACT = re.compile(
     r"^(?:[A-Z]{2}(?:%s)|VISIT|VISITNUM|EPOCH|ARMCD|ARM|ACTARMCD|ACTARM|SEX|RACE|ETHNIC|DOMAIN|"
-    r"PARAMCD|PARAM|AVISIT|TRTP|TRTA|AGEU|\w*FL|\w*UNITS?|(?:\w+_)?(?:VISIT|ARM)(?:_\w+)?)$" % _CATEGORICAL_SUFFIXES,
+    r"PARAMCD|PARAM|AVISIT|TRTP|TRTA|AGEU)$" % _CATEGORICAL_SUFFIXES,
     re.IGNORECASE,
 )
+# loose raw names; every other "_" part must still pass the exclusion rules (VISIT_ID, SITE_ARM, VISIT_NOTE)
+_LOOSE = re.compile(r"^(?:\w*FL|\w*UNITS?|(?:\w+_)?(?:VISIT|ARM)(?:_\w+)?)$", re.IGNORECASE)
+_LOOSE_FREE_PARTS = {"VISIT", "ARM", "NUM", "NO", "N", "NUMBER", "CD", "CODE"}
 _IDENTIFIER = re.compile(
     r"^(?:USUBJID|SUBJID|SUBJ\w*|PATIENT\w*|PATNO|PTNO|PT|SITE\w*|CENT(?:RE|ER)\w*|INVID|INV\w*|STUDYID|"
     r"[A-Z]{2}(?:SPID|REFID|GRPID|LNKID|LNKGRP|SEQ)|SCR(?:NUM|NO)|SCREEN\w*NO|RAND(?:NO|NUM)|RAND\w*ID|"
@@ -43,7 +46,8 @@ _IDENTIFIER = re.compile(
 )
 _DATE_NAME = re.compile(r"(?:DTC|DTM|DT|TM|DY|DUR|DATE|TIME)$", re.IGNORECASE)
 _ID_LABEL = re.compile(
-    r"\b(?:subject|patient|participant|site|cent(?:er|re)|investigator|screening|randomi[sz]ation)\b.*"
+    r"\b(?:subject|patient|participant|site|cent(?:er|re)|investigator|screening|randomi[sz]ation|"
+    r"sponsor|study|protocol|trial)\b.*"
     r"\b(?:id|identifier|number|no|code|initials|name)\b",
     re.IGNORECASE,
 )
@@ -65,7 +69,8 @@ _CODED_NUMERIC = re.compile(
 # preferred order; investigators are never counted as sites
 _SITE_COLUMNS = (
     re.compile(r"^SITE(?:ID|NO|NUM)?$", re.IGNORECASE),
-    re.compile(r"^(?:SITE\w*|CENT(?:RE|ER)\w*)$", re.IGNORECASE),
+    # an id-like suffix, so SITE_STATUS (OPEN/CLOSED) is never counted as sites
+    re.compile(r"^(?:(?:SITE|CENT(?:RE|ER))\w*(?:ID|NO|NUM|NUMBER|CODE|CD|NAME)|CENT(?:RE|ER))$", re.IGNORECASE),
 )
 # a digit run of 2+ in a value without spaces: S01, 1001, 001-002, ABC-01-0003
 _CODE_SHAPE = r"^\S*\d{2}\S*$"
@@ -78,15 +83,35 @@ _MAX_DATE_PROBES = 2000  # first N distinct values, never a random sample
 _date_analyzer = DateFormatAnalyzer()
 
 
+def is_exact_name(name: str) -> bool:
+    return bool(_EXACT.match(name.strip()))
+
+
 def is_allowed_name(name: str) -> bool:
-    return bool(_ALLOWED.match(name.strip()))
+    name = name.strip()
+    return is_exact_name(name) or (bool(_LOOSE.match(name)) and _loose_part_reason(name) is None)
+
+
+def _loose_part_reason(name: str) -> Optional[str]:
+    for part in name.upper().split("_"):
+        if part and part not in _LOOSE_FREE_PARTS:
+            reason = _excluded_name_reason(part)
+            if reason:
+                return reason
+    return None
 
 
 def name_reason(name: str) -> Optional[str]:
     """Reason a column name alone rules out a code list, else None."""
     name = name.strip()
-    if is_allowed_name(name):
+    if is_exact_name(name):
         return None
+    if _LOOSE.match(name):
+        return _loose_part_reason(name)
+    return _excluded_name_reason(name)
+
+
+def _excluded_name_reason(name: str) -> Optional[str]:
     if _IDENTIFIER.match(name):
         return "identifier"
     if _DATE_NAME.search(name):
@@ -114,7 +139,7 @@ def find_site_column(names: Sequence[str]) -> Optional[str]:
 
 def terms_look_like_dates(values: Iterable[Any]) -> bool:
     series = pd.Series(list(set(str(v).strip() for v in values)), dtype=object)
-    return len(series) > 0 and bool(series.str.contains(_DATE_TIME_SHAPE).mean() >= 0.5)
+    return bool(series.str.contains(_DATE_TIME_SHAPE).any())  # one date term is already a leak
 
 
 def label_says_identifier(label: Optional[str]) -> bool:
@@ -171,7 +196,8 @@ def _is_coded_numeric(name: str, allowed: bool, has_value_labels: bool, all_name
     if allowed or has_value_labels or _CODED_NUMERIC.match(name):
         return True
     names = set(str(n).upper() for n in (all_names if all_names is not None else ()))
-    return name.upper().endswith("N") and name.upper()[:-1] in names
+    twin = name.upper()[:-1]
+    return name.upper().endswith("N") and twin in names and is_allowed_name(twin)  # PAINN+PAIN is a score
 
 
 def classify(
@@ -189,7 +215,7 @@ def classify(
     by_name = name_reason(name)  # identifier, date_time, result, free_text by name
     if by_name:
         return by_name
-    if not allowed and label_says_identifier(label):
+    if not is_exact_name(name) and label_says_identifier(label):
         return "identifier"
 
     values = non_missing(series)

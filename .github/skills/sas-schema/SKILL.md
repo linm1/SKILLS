@@ -62,13 +62,13 @@ A code list is the set of unique terms of a categorical column (`--TESTCD`, `--C
 
 | `code_list_excluded` | Meaning |
 |---|---|
-| `identifier` | Subject, site, investigator, study, sequence or link name (`USUBJID`, `SITEID`, `INVNAM`, `PATNO`, `--SEQ`, `--SPID`, names starting `ID` or ending `ID`/`NO`/`NUM`/`NUMBER`, such as `ID_SUBJ`, `SCREENNUM`), or a label naming a subject/patient/site/center/investigator id, number, code or name |
+| `identifier` | Subject, site, investigator, study, sequence or link name (`USUBJID`, `SITEID`, `INVNAM`, `PATNO`, `--SEQ`, `--SPID`, names starting `ID` or ending `ID`/`NO`/`NUM`/`NUMBER`, such as `ID_SUBJ`, `SCREENNUM`), or a label naming a subject/patient/site/center/investigator/sponsor/study/protocol id, number, code or name. Raw names such as `VISIT_*`, `*_ARM`, `*FL` and `*UNIT` are checked part by part, so `VISIT_ID`, `SITE_ARM`, `VISIT_NOTE` or `VISIT_READING` are excluded |
 | `id_like_values` | Character values shaped like codes (a run of 2+ digits with no spaces: `S01`, `1001`, `001-002`, `ABC-01-0003`; this also drops dose-like terms such as `10MG` under non-CDISC names) or about one distinct value per row |
-| `quasi_identifier_country` | `COUNTRY` unless the file has a site column and every country has 2 or more distinct non-blank sites (`SITEID`/`SITE`/`CENTRE` columns; investigators do not count as sites) (a single-site country identifies the center) |
-| `date_time` | Date/time names (`--DTC`, `--DY`, `--DUR`, ...), SAS date/time formats, date/time values, or date/clock-shaped text in any layout such as `2024-01-15`, `01/16/2024`, `08:30` (checked for every name, including `VISIT`) |
+| `quasi_identifier_country` | `COUNTRY` unless the file has a site column and every country has 2 or more distinct non-blank sites (`SITEID`/`SITE`/`CENTRE` or `SITE*`/`CENTRE*` names ending in ID/NO/NUM/CODE/NAME; `SITE_STATUS` and investigators do not count as sites) (a single-site country identifies the center) |
+| `date_time` | Date/time names (`--DTC`, `--DY`, `--DUR`, ...), SAS date/time formats, date/time values, or date/clock-shaped text in any layout such as `2024-01-15`, `01/16/2024`, `08:30`; one date-shaped term is enough (checked for every name, including `VISIT`) |
 | `result` | `--ORRES`, `--STRESC`, `--STRESN`, `AVAL`, `BASE`, `CHG`, `*RESULT`, `*VALUE`, `*READING`, `*MEASURE`, `*FINDING`, or mostly decimal numbers, with or without a unit, such as `36.5` or `36.5 C` (units such as `--ORRESU` are allowed) |
 | `free_text` | `--TERM`, `--MODIFY`, `--COVAL`, comments/notes/remarks, "specify/other" fields, long text (median over 40 characters or mostly 8+ words) |
-| `numeric_measurement` | Numeric columns other than coded ones (`VISITNUM`, `--TPTNUM`, `*N` twins such as `AVISITN`, columns with SAS value labels) |
+| `numeric_measurement` | Numeric columns other than coded ones (`VISITNUM`, `--TPTNUM`, `*N` twins of a code-list name such as `AVISITN`, columns with SAS value labels) |
 | `all_missing` | No non-missing values |
 | `above_threshold` | Too many distinct terms (below) |
 
@@ -86,7 +86,7 @@ Per column the output has either `code_list` (`{term: count}`) with `code_list_c
 - Prefer single-file `analyze` with `--output` when the user wants one stable JSON artifact.
 - Prefer batch `analyze` only for directories, and cap scope with `--max-files` when the directory contents are uncertain.
 - A column qualifies for a code list when unique/non-missing is at or below `--threshold` (default 0.05, with a floor of 10 terms). Raise `--threshold` when a categorical column reports `above_threshold`; lower it for fewer lists. Raising it never admits identifiers, results or dates: those are excluded by name and value shape first.
-- Use `--schema-only` whenever the JSON will be sent to an AI model: it drops `row_count`, `unique_count`, code list counts and `missing_count`, and date `match_*`/`partial_date_analysis` statistics. It keeps the categorical terms (see Code lists) so no subject-level data leaves the machine.
+- Use `--schema-only` whenever the JSON will be sent to an AI model: it drops `row_count`, `unique_count`, code list counts and `missing_count`, and date `match_*`/`partial_date_analysis` statistics. It keeps the categorical terms (see Code lists). It keeps column labels, the file label and the file name verbatim: a human must read those before the output goes to a model, because a label or file name can itself carry a subject or site code.
 - Use `--debug` only when diagnosing parser or metadata issues. Normal JSON consumers should ignore stderr.
 - If the user asks for MCP server features or SDTM Excel parsing, treat that as a separate expansion unless they explicitly want those modules bundled into this skill too.
 

@@ -411,3 +411,75 @@ def test_schema_only_rechecks_dates_and_id_labels():
     cols = _cols(to_schema_only(res))
     assert cols["VISIT"]["code_list_excluded"] == "date_time"
     assert cols["ALIAS"]["code_list_excluded"] == "identifier"
+
+
+# --- final review regressions (synthetic values only) ---
+
+
+def _review3_frame() -> pd.DataFrame:
+    rows = range(400)
+    return pd.DataFrame(
+        {
+            "VISIT_ID": [["V-A", "V-B"][i % 2] for i in rows],
+            "VISIT_NOTE": [["late", "phone"][i % 2] for i in rows],
+            "VISIT_COMMENT": [["late", "phone"][i % 2] for i in rows],
+            "VISIT_READING": [["high", "low"][i % 2] for i in rows],
+            "SITE_ARM": [[7, 9][i % 2] for i in rows],
+            "SUBJECT_VISIT": [["ALFA", "BRAVO"][i % 2] for i in rows],
+            "VISIT_GROUP": [["ALFA", "BRAVO"][i % 2] for i in rows],
+            "TRIAL": [["ALFA", "BRAVO"][i % 2] for i in rows],
+            "PAIN": [["MILD", "SEVERE"][i % 2] for i in rows],
+            "PAINN": [[3, 8][i % 2] for i in rows],
+            "VISIT": [["BASELINE", "FOLLOW-UP", "BASELINE", "2024-03-05"][i % 4] for i in rows],
+            "VISIT_NAME": [["V10", "V11"][i % 2] for i in rows],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "name, reason",
+    [
+        ("VISIT_ID", "identifier"),
+        ("VISIT_NOTE", "free_text"),
+        ("VISIT_COMMENT", "free_text"),
+        ("VISIT_READING", "result"),
+        ("SITE_ARM", "identifier"),
+        ("SUBJECT_VISIT", "identifier"),
+        ("VISIT_GROUP", "identifier"),  # loose name, but its label says subject number
+        ("TRIAL", "identifier"),  # sponsor study code by label
+        ("PAINN", "numeric_measurement"),  # PAIN is not a coded name, so PAINN is a score
+        ("VISIT", "date_time"),  # one date among visit names is enough
+    ],
+)
+def test_review3_leaks_are_closed(tmp_path, monkeypatch, name, reason):
+    labels = {"VISIT_GROUP": "Subject number", "TRIAL": "Sponsor study code", "SITE_ARM": "Site Identifier"}
+    res = _analyze(_review3_frame(), tmp_path, monkeypatch, labels=labels)
+    col = _cols(res)[name]
+    assert "code_list" not in col, col
+    assert col["code_list_excluded"] == reason
+    assert "code_list_terms" not in _cols(to_schema_only(res))[name]
+
+
+def test_site_status_is_not_counted_as_sites(tmp_path, monkeypatch):
+    rows = range(400)  # one real site per country; SITE_STATUS only says OPEN/CLOSED
+    df = pd.DataFrame({"COUNTRY": [["USA", "CAN"][i % 2] for i in rows],
+                       "SITE_STATUS": [["OPEN", "CLOSED"][(i // 2) % 2] for i in rows]})
+    assert _cols(_analyze(df, tmp_path, monkeypatch))["COUNTRY"]["code_list_excluded"] == "quasi_identifier_country"
+
+
+def test_review3_raw_visit_name_still_kept(tmp_path, monkeypatch):
+    cols = _cols(_analyze(_review3_frame(), tmp_path, monkeypatch))
+    assert set(cols["VISIT_NAME"]["code_list"]) == {"V10", "V11"}
+
+
+def test_schema_only_rechecks_loose_names_labels_and_single_dates():
+    res = {"columns": [
+        {"name": "VISIT_ID", "code_list": {"V-A": 3}},
+        {"name": "VISIT_GROUP", "label": "Subject number", "code_list": {"ALFA": 3}},
+        {"name": "VISIT", "code_list": {"BASELINE": 3, "FOLLOW-UP": 3, "2024-03-05": 1}},
+        # is_date metadata alone must drop terms that do not look like dates
+        {"name": "EPOCH", "code_list": {"SCREENING": 3}, "date_format_analysis": {"is_date": True}},
+    ]}
+    cols = _cols(to_schema_only(res))
+    assert [cols[n]["code_list_excluded"] for n in ("VISIT_ID", "VISIT_GROUP", "VISIT", "EPOCH")] == [
+        "identifier", "identifier", "date_time", "date_time"]
