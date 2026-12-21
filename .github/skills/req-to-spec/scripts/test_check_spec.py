@@ -40,8 +40,9 @@ def build(mode="General", lang="Python", overrides=None, drop=(), dup=(), prompt
         rows += [] if i in drop else [row] * (2 if i in dup else 1)
     escalated = [i for i, v in overrides.items() if v[0] == "Escalated"]
     if prompt is None:
-        prompt = "Build it.\nDone when:\n%s\n%s" % (CMD[lang], "\n".join("%s: ask" % i for i in escalated))
+        prompt = "Build it.\nStop and ask:\n%s\nDone when:\n%s" % ("\n".join("%s: which default?" % i for i in escalated), CMD[lang])
     body = {
+        8: "\n".join("- [ESCALATED] %s: which default?" % i for i in escalated) or "- [ASSUMED] none",
         6: sec6,
         7: "| Test ID | Scenario | Exact input | Expected output / exit code | Checklist IDs |\n|---|---|---|---|---|\n"
            + "\n".join("| %s | s | `x` | `y`, exit 0 | A-01 |" % t for t in tests),
@@ -128,6 +129,16 @@ class CheckSpecTests(unittest.TestCase):
         spec = build(overrides={"A-02": ("Escalated", "", "which encoding?")})
         self.assertEqual(self.errors(spec), [])
 
+    def test_escalated_question_must_match_section8(self):
+        spec = build(overrides={"A-02": ("Escalated", "", "which encoding?")},
+                     prompt="Stop and ask:\nA-02: something else\npytest")
+        self.assertFails(spec, "verbatim")
+
+    def test_pipe_lines_inside_fence_are_not_test_rows(self):
+        spec = build(tests=("T-01",)).replace("## 8.", "```text\n| T-09 | fake |\n```\n\n## 8.", 1)
+        spec = spec.replace("| A-01 | edge case | Handled | §5, T-01 |", "| A-01 | edge case | Handled | §5, T-09 |")
+        self.assertFails(spec, "T-09")
+
     def test_clinical_needs_synthetic_in_section6(self):
         self.assertFails(build("Clinical", "Python", sec6="Reads files."), "synthetic")
 
@@ -186,9 +197,9 @@ class CliTests(unittest.TestCase):
 class ExamplesTests(unittest.TestCase):
     def test_every_example_passes(self):
         folder = HERE.parent / "examples"
-        if not folder.is_dir():
-            self.skipTest("no examples folder")
-        for path in sorted(folder.glob("*.md")):
+        paths = sorted(folder.glob("*.md"))
+        self.assertGreaterEqual(len(paths), 2, "examples/ must hold the clinical and the general worked example")
+        for path in paths:
             with self.subTest(example=path.name):
                 text = path.read_text(encoding="utf-8")
                 errs, _ = check_spec.validate(text, CHECKLIST.read_text(encoding="utf-8"))

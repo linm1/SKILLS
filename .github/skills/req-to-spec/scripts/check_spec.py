@@ -80,10 +80,14 @@ def parse_checklist(text: str) -> Dict[str, List[str]]:
 
 
 def table_rows(body: str) -> List[List[str]]:
-    rows = []
+    rows, fence = [], None  # fenced fixtures may contain `|` lines; they are not table rows
     for line in body.splitlines():
+        m = FENCE.match(line)
+        if m:
+            fence = None if fence and m.group(1)[0] == fence else (fence or m.group(1)[0])
+            continue
         line = line.strip()
-        if line.startswith("|"):
+        if not fence and line.startswith("|"):
             cells = re.split(r"(?<!\\)\|", line.strip("|"))
             rows.append([c.strip() for c in cells])
     return rows
@@ -193,9 +197,15 @@ def check_prompt(sections, escalated: List[str], errors: List[str]) -> None:
         errors.append("section 10: placeholder '%s' in the prompt; write the concrete value" % hit)
     if not VERIFY_CMD.search(block):
         errors.append("section 10: the prompt needs a verification command (pytest, cargo test, npm test, ...)")
+    sec8 = sections.get(8, ("", ""))[1]
+    start = block.lower().find("stop and ask")
+    ask = block[start:] if start >= 0 else ""
     for i in escalated:
-        if not re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(i), block):
-            errors.append("section 10: Escalated item %s must be copied into the prompt's Stop and ask list" % i)
+        q = re.search(r"\[ESCALATED\]\s*%s\s*:\s*(.+)" % re.escape(i), sec8)
+        if not q:
+            errors.append("section 8: add the line `- [ESCALATED] %s: question` for the Escalated ledger row" % i)
+        elif not re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(i), ask) or q.group(1).strip() not in ask:
+            errors.append("section 10: copy '%s: question' from section 8 verbatim under 'Stop and ask'" % i)
 
 
 def validate(text: str, checklist_text: str) -> Tuple[List[str], int]:

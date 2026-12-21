@@ -189,7 +189,7 @@ If all six pass: print `deleted REL`, add 1 to D, add the size to X. On any fail
 - There is a short gap between the byte comparison and `remove_file`. A file changed inside that gap is still deleted. This is a known limit.
 - No secrets exist in code, spec or prompt.
 - Partial failure: each deletion is one `remove_file` call and is independent of the others. The tool writes no temporary files. If a deletion fails or the process is killed, the files already deleted stay deleted and the rest stay on disk. A rerun scans again and finishes the work.
-- Hard links: deleting one path of a hard-linked pair frees no space. The wasted-space figure then counts bytes that are not wasted. No data is lost, because the kept path still holds the content.
+- Hard links: deleting one path of a hard-linked pair frees no disk space. `wasted space` and `freed` in the report are the summed sizes of the extra or deleted paths, not measured disk space, so with hard links they overstate it (T-26 shows this). No data is lost, because the kept path still holds the content.
 
 ## 7. Verification plan and test vectors
 

@@ -52,18 +52,18 @@ Rule owner names the place to cite: a reference file in the `qc-clinical-program
 
 ## Part C: Clinical
 
-- **C-01** SAS dates: a SAS date is days since 1960-01-01 (SAS day to Unix day: subtract 3653); a SAS datetime is seconds since 1960-01-01T00:00:00 (to Unix seconds: subtract 315619200). Rule owner: SAS documentation on date and datetime values.
+- **C-01** SAS dates: a SAS date is days since 1960-01-01 (SAS day to Unix day: subtract 3653); a SAS datetime is seconds since 1960-01-01T00:00:00 (to Unix seconds: subtract 315619200). SAS datetimes carry no time zone: state the zone before converting, or the result is off by the UTC offset. Rule owner: SAS documentation on date and datetime values.
 - **C-02** SAS numeric missing: `.`, `._` and `.A` to `.Z` are different missing values and must not collapse silently; ascending sort order is `._` < `.` < `.A` < ... < `.Z` < any number. Rule owner: SAS documentation on missing values.
 - **C-03** SAS character missing: a blank, the text "NOT DONE" and a null are three different things; say which one each input and output uses. Rule owner: references/sdtm-business-rules.md.
 - **C-04** Character comparison: SAS ignores trailing blanks when comparing character values and Python or Rust do not; state which rule applies and test it. Rule owner: SAS documentation on comparison operators; references/sdtm-qc.md.
 - **C-05** ISO 8601 --DTC: keep as strings; partial dates are valid, including a hyphen placeholder for a missing middle component (for example `2003---15`); no imputation in SDTM. Rule owner: SDTMIG section 4.4; references/sdtm-business-rules.md.
-- **C-06** ADaM date imputation: an imputed date sets the *DTF and *TMF flags as the ADaMIG and the SAP say; state the imputation rule or say there is none. Rule owner: ADaMIG; references/adam-business-rules.md.
+- **C-06** ADaM date imputation: *DTF is set when a date component was imputed and *TMF when a time component was imputed, each judged on its own part (ADaMIG section 3.1.3) and per the SAP; state the imputation rule or say there is none. Rule owner: ADaMIG; references/adam-business-rules.md.
 - **C-07** Study day: there is no day 0; on or after RFSTDTC it is date - reference + 1, before it is date - reference; a partial date gives no study day without imputation. Rule owner: SDTMIG section 4.4; references/sdtm-business-rules.md.
 - **C-08** XPT v5 limits, in bytes: variable names at most 8, labels at most 40, character values at most 200; numerics are stored as IBM floating point (precision drift vs IEEE); the FDA requires XPT v5. Rule owner: FDA Study Data Technical Conformance Guide; references/esub-qc.md.
 - **C-09** Encodings: WLATIN1 is Windows-1252 and LATIN1 is ISO-8859-1 (byte 0x80 differs); UTF-8 multi-byte characters grow the byte length and can be truncated at a byte limit. Rule owner: SAS documentation on encodings; references/adam-business-rules.md.
 - **C-10** Numeric length: a SAS numeric LENGTH below 8 loses precision; say the length and whether round-trip equality is expected. Rule owner: SAS documentation on numeric precision.
 - **C-11** Controlled terminology: the CT package version is an explicit input, never a hardcoded list; say what happens with a value not in the codelist. Rule owner: NCI/CDISC controlled terminology; references/sdtm-business-rules.md.
-- **C-12** Keys: USUBJID is unique in DM and ADSL; --SEQ is a surrogate key unique within USUBJID per domain and never a cross-dataset match key; state the natural key and the sort order per dataset. Rule owner: SDTMIG; references/sdtm-business-rules.md.
+- **C-12** Keys: USUBJID is unique in DM and ADSL; --SEQ is a surrogate key unique within USUBJID per domain (and across all files of a split domain); it is valid as a pointer from SUPP-- and RELREC via IDVAR/IDVARVAL, but never a match key between two independently derived datasets such as production vs QC; state the natural key and the sort order per dataset. Rule owner: SDTMIG; references/sdtm-business-rules.md.
 - **C-13** ADSL grain: one row per subject; say what happens when the input has two. Rule owner: ADaMIG; references/adam-business-rules.md.
 - **C-14** Baseline flag: ABLFL is set at most once per USUBJID x PARAMCD x BASETYPE; state the baseline rule and the tie-break. Rule owner: ADaMIG; references/adam-business-rules.md.
 - **C-15** define.xml version: 2.0 vs 2.1 differ (namespace, Origin Type and Source, Standards, HasNoData); name the version the tool reads or writes. Rule owner: CDISC Define-XML specification; references/esub-qc.md.
@@ -81,7 +81,7 @@ Rule owner names the place to cite: a reference file in the `qc-clinical-program
 - **S-02** Comparison tolerance: name METHOD and CRITERION. PROC COMPARE uses EXACT when both are omitted, RELATIVE when only CRITERION is given, and CRITERION defaults to 0.00001. Use exact comparison for IDs, flags, counts and text.
 - **S-03** Denominators: state the denominator for each cell and the result when it is zero (blank, 0 or "NE").
 - **S-04** Missing values: say whether each statistic excludes them or propagates them, and which count is reported.
-- **S-05** Small n: define the result for n = 0, for n = 1 (SD is undefined) and for a constant group.
+- **S-05** Small n: define the result for n = 0, for n = 1 (sample SD with divisor n-1, SAS VARDEF=DF, is undefined; population SD with divisor n, VARDEF=N, is 0; name the divisor) and for a constant group.
 - **S-06** Percentile definition: pin it (SAS PCTLDEF, R `type`, NumPy `method`); the default differs between tools.
 - **S-07** Random numbers: name the generator and the seed, and say whether the output must match across languages (usually it cannot).
 - **S-08** P-value display: give the lower display bound (for example `<0.001`) and the number of decimals.

@@ -177,7 +177,7 @@ Other rules:
 - Duplicate `old_page` in the crosswalk: exit 3, message names the line of the second occurrence.
 - Duplicate or empty annotation `name` values are allowed; `seq` is the key.
 - Every annotation is processed the same way, whatever its element type. Only the report column `kind` depends on the text.
-- Root children other than `annots` are copied unchanged. The new `annots` element holds only the annotations whose status is MIGRATED or REVIEW. The new file uses the default namespace (no `ns0:` prefixes).
+- Root children other than `annots` are copied unchanged, except `f` and `ids`, which point at the old PDF and are dropped so the XFDF is not imported into the old CRF. The new `annots` element holds only the annotations whose status is MIGRATED or REVIEW. The new file uses the default namespace (no `ns0:` prefixes).
 
 Kind classification (applied to the stripped text; first match wins; full-string match; case-sensitive):
 
@@ -190,7 +190,7 @@ Kind classification (applied to the stripped text; first match wins; full-string
 
 The kind never changes the status. A wrong kind only changes one report column.
 
-Output write rule: build both outputs in memory. Write each to a temp file named like the target plus `.tmp` in the same folder. Right before each rename, check again that the target does not exist. Rename both. If any step fails, delete the temp files and any target the run already created, then exit 2. Shortcut: a file that appears between the final check and the rename is not detected; accept this for a single-user tool.
+Output write rule: build both outputs in memory. Write each to a new temp file created with `tempfile.mkstemp` in the target folder (never a fixed name, so no existing file is touched). Publish each with `os.link(temp, target)`, which fails if the target exists at that moment, then delete the temp file. If any step fails, delete the temp files and any target this run already created, then exit 2. No existing file is ever replaced, even one that appears during the run.
 
 ## 6. Data boundary and safety
 
