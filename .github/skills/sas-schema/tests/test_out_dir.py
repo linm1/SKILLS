@@ -159,3 +159,29 @@ def test_out_dir_with_single_file_errors(tmp_path, monkeypatch, capsys):
     assert captured.err.strip()
     assert json.loads(captured.out)["success"] is False
     assert not (tmp_path / "out").exists()
+
+
+def test_never_writes_into_data_folder_via_mirrored_path(tmp_path, monkeypatch):
+    # out-dir is the data folder's parent and a subfolder repeats the data folder's name
+    data = _make_data(tmp_path, monkeypatch, ("data/dm.sas7bdat",))
+    monkeypatch.chdir(tmp_path)
+
+    code = _run(["analyze", str(data), "--out-dir", str(tmp_path)])
+
+    assert code != 0
+    assert _all_files(data) == ["data/dm.sas7bdat"]
+
+
+def test_out_dir_created_even_when_no_files(tmp_path, monkeypatch):
+    _make_data(tmp_path, monkeypatch, ())
+    (tmp_path / "data").mkdir()
+    out = tmp_path / "new" / "out"
+
+    assert _run(["analyze", str(tmp_path / "data"), "--out-dir", str(out)]) == 0
+    assert out.is_dir()
+
+
+def test_empty_out_dir_with_single_file_is_refused(tmp_path, monkeypatch):
+    data = _make_data(tmp_path, monkeypatch)
+
+    assert _run(["analyze", str(data / "dm.sas7bdat"), "--out-dir="]) == 2

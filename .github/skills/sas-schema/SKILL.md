@@ -49,6 +49,7 @@ The bundle targets **Python 3.8+ on Linux, macOS, or Windows**. The source uses 
 5. For `analyze`, branch by path type.
    - File path: expect schema JSON on stdout unless `--output` is set; exit code is non-zero when the JSON result reports `"success": false`
    - Directory path or `--batch`: expect one `.json` file per analyzed `.sas7bdat` under `--out-dir` (default `./sas-schema-out` in the current folder), mirroring relative paths (`--recursive` keeps `a/dm.json` and `b/dm.json` apart); it refuses (exit 2) an output dir that is the data folder or inside it, so nothing is written into the data folder. Also a JSON summary on stdout and a human-readable completion line on stderr; exit code is non-zero when any file failed (`failed_analyses > 0`)
+   - The out dir is not cleaned first: existing `.json` files are overwritten, and files from an earlier run stay. Use a fresh `--out-dir` per study so schemas from two studies never mix.
    - stdout carries only JSON; the human-readable line goes to stderr. To consume the JSON, capture stdout alone — `... > out.json 2>/dev/null`, or `subprocess.run(..., stdout=PIPE, stderr=DEVNULL)`. Merging the two streams (e.g. PowerShell `$(...)`, `subprocess.check_output` without redirecting stderr) prepends the stderr line and makes the result unparseable.
 6. Validate the narrowest slice after each change.
    - Parser and help changes: `python ./scripts/run_sas_schema.py --help`

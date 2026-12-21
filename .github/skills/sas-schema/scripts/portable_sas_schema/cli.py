@@ -110,18 +110,25 @@ async def _analyze_batch(args, out_dir: Path) -> int:
         print(f"Error: {result.get('error', 'Unknown error')}", file=sys.stderr)
         return 1
 
+    out_dir.mkdir(parents=True, exist_ok=True)
+    data_dir = _resolved(args.path)
     written = 0
+    failed_writes = 0
     for file_result in result.get("results", []):
         file_path = Path(file_result.get("file_path", ""))
         if not file_path.name:
             continue
         out_path = _out_path(file_path, Path(args.path), out_dir)
+        if _is_inside(_resolved(out_path), data_dir):
+            print(f"Error: refusing to write {out_path} inside the analyzed folder", file=sys.stderr)
+            failed_writes += 1
+            continue
         out_path.parent.mkdir(parents=True, exist_ok=True)
         _write_json(_finalize_result(file_result, args), out_path, args.indent)
         written += 1
 
     successful = result.get("successful_analyses", 0)
-    failed = result.get("failed_analyses", 0)
+    failed = result.get("failed_analyses", 0) + failed_writes
     print(
         f"Batch complete: {successful} succeeded, {failed} failed. "
         f"{written} JSON files written.",
@@ -153,7 +160,7 @@ def _cmd_analyze(args) -> int:
                 args,
             )
         return asyncio.run(_analyze_batch(args, out_dir))
-    if args.out_dir:
+    if args.out_dir is not None:
         return _refuse("--out-dir is only for folder mode; use --output for a single file", args)
     return asyncio.run(_analyze_single(args))
 
