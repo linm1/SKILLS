@@ -27,6 +27,8 @@ jobs:
         with:
           python-version: '3.8'
       - run: pip install -r .github/skills/sas-schema/scripts/requirements.txt
+      - run: pip install pytest
+      - run: python -m pytest -q .github/skills/sas-schema/tests
       - run: python .github/skills/sas-schema/scripts/run_sas_schema.py --help
       - name: Download sample fixture
         run: |
@@ -37,6 +39,12 @@ jobs:
       - run: python .github/skills/sas-schema/scripts/run_sas_schema.py analyze fixture.sas7bdat --schema-only > out_so.json 2>/dev/null
       - run: |
           python -c "import json; t=open('out_so.json').read(); d=json.loads(t); assert d.get('success') is True, d; assert d.get('schema_only') is True, d; bad=[k for k in ('row_count','unique_count','code_list','match_count','match_percentage','partial_date_analysis','total_non_empty') if '\"'+k+'\"' in t]; assert not bad, bad; print('schema-only OK')"
+      - name: Folder mode writes to --out-dir, not the data folder
+        run: |
+          mkdir data && cp fixture.sas7bdat data/
+          python .github/skills/sas-schema/scripts/run_sas_schema.py analyze data --out-dir out > /dev/null 2>&1
+          test -f out/fixture.json
+          test -z "$(find data -name '*.json')"
 
   setup-validation:
     runs-on: ubuntu-24.04
