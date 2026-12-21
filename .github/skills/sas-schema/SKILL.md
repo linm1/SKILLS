@@ -58,15 +58,15 @@ The bundle targets **Python 3.8+ on Linux, macOS, or Windows**. The source uses 
 
 ## Code lists
 
-A code list is the set of unique terms of a categorical column (`--TESTCD`, `--CAT`, severity, outcome, units, `VISIT`, `VISITNUM`, `EPOCH`, `ARM`, `SEX`, `RACE`, ...). Selection is automatic and deterministic ([codelist_rules.py](./scripts/portable_sas_schema/core/codelist_rules.py)). A column is first checked against exclusion rules, then against the threshold.
+A code list is the set of unique terms of a categorical column (`--TESTCD`, `--CAT`, severity, outcome, units, `VISIT`, `VISITNUM`, `EPOCH`, `ARM`, `SEX`, `RACE`, raw names such as `VISIT_NAME` or `TREATMENT_ARM`, ...). Selection is automatic and deterministic ([codelist_rules.py](./scripts/portable_sas_schema/core/codelist_rules.py)). A column is first checked against exclusion rules, then against the threshold.
 
 | `code_list_excluded` | Meaning |
 |---|---|
-| `identifier` | Subject, site, investigator, study, sequence or link name (`USUBJID`, `SITEID`, `INVNAM`, `PATNO`, `--SEQ`, `--SPID`, names starting `ID` or ending `ID`/`NO`/`NUM`/`NUMBER`, such as `ID_SUBJ`, `SCREENNUM`) |
+| `identifier` | Subject, site, investigator, study, sequence or link name (`USUBJID`, `SITEID`, `INVNAM`, `PATNO`, `--SEQ`, `--SPID`, names starting `ID` or ending `ID`/`NO`/`NUM`/`NUMBER`, such as `ID_SUBJ`, `SCREENNUM`), or a label naming a subject/patient/site/center/investigator id, number, code or name |
 | `id_like_values` | Character values shaped like codes (a run of 2+ digits with no spaces: `S01`, `1001`, `001-002`, `ABC-01-0003`; this also drops dose-like terms such as `10MG` under non-CDISC names) or about one distinct value per row |
-| `quasi_identifier_country` | `COUNTRY` unless the file has a site column and every country has 2 or more distinct non-blank sites (a single-site country identifies the center) |
-| `date_time` | Date/time names (`--DTC`, `--DY`, `--DUR`, ...), SAS date/time formats, date/time values, or date-shaped text (checked for every name, including `VISIT`) |
-| `result` | `--ORRES`, `--STRESC`, `--STRESN`, `AVAL`, `BASE`, `CHG`, `*RESULT`, `*VALUE`, `*READING`, `*MEASURE`, `*FINDING`, or mostly decimal numbers such as `36.5` (units such as `--ORRESU` are allowed) |
+| `quasi_identifier_country` | `COUNTRY` unless the file has a site column and every country has 2 or more distinct non-blank sites (`SITEID`/`SITE`/`CENTRE` columns; investigators do not count as sites) (a single-site country identifies the center) |
+| `date_time` | Date/time names (`--DTC`, `--DY`, `--DUR`, ...), SAS date/time formats, date/time values, or date/clock-shaped text in any layout such as `2024-01-15`, `01/16/2024`, `08:30` (checked for every name, including `VISIT`) |
+| `result` | `--ORRES`, `--STRESC`, `--STRESN`, `AVAL`, `BASE`, `CHG`, `*RESULT`, `*VALUE`, `*READING`, `*MEASURE`, `*FINDING`, or mostly decimal numbers, with or without a unit, such as `36.5` or `36.5 C` (units such as `--ORRESU` are allowed) |
 | `free_text` | `--TERM`, `--MODIFY`, `--COVAL`, comments/notes/remarks, "specify/other" fields, long text (median over 40 characters or mostly 8+ words) |
 | `numeric_measurement` | Numeric columns other than coded ones (`VISITNUM`, `--TPTNUM`, `*N` twins such as `AVISITN`, columns with SAS value labels) |
 | `all_missing` | No non-missing values |
@@ -76,7 +76,7 @@ Threshold: with n non-missing values and u distinct non-missing values, a column
 
 Per column the output has either `code_list` (`{term: count}`) with `code_list_coverage_pct` (share of rows holding one of the terms, 1 decimal) and `missing_count`, or `code_list_excluded` (reason only, never values).
 
-`--schema-only` emits `has_code_list: true`, `code_list_terms` (sorted terms, no counts) and `code_list_coverage_pct` for qualifying columns, and `code_list_excluded` otherwise. It re-checks the name rules, the date evidence and the id-like and decimal value shapes on the terms before emitting them, so identifiers, results and dates never appear. Terms carry no counts, but a rare term (for example an uncommon `RACE`) still appears once it qualifies.
+`--schema-only` emits `has_code_list: true`, `code_list_terms` (sorted terms, no counts) and `code_list_coverage_pct` for qualifying columns, and `code_list_excluded` otherwise. It re-checks the name and label rules, the date evidence and the date, id-like and decimal value shapes on the terms before emitting them, so identifiers, results and dates never appear. Terms carry no counts, but a rare term (for example an uncommon `RACE`) still appears once it qualifies.
 
 ## Decision Points
 

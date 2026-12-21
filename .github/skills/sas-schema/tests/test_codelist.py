@@ -82,9 +82,9 @@ def _small_frame() -> pd.DataFrame:
     )
 
 
-def _analyze(df, tmp_path, monkeypatch, threshold=0.05):
+def _analyze(df, tmp_path, monkeypatch, threshold=0.05, labels=None):
     meta = SimpleNamespace(
-        column_names_to_labels={},
+        column_names_to_labels=labels or {},
         file_label=None,
         column_types={c: ("string" if df[c].dtype == object else "double") for c in df.columns},
         readstat_variable_types={},
@@ -354,3 +354,60 @@ def test_schema_only_drops_terms_for_date_columns():
     res = {"columns": [{"name": "VISIT", "code_list": {"2024-01-15": 3},
                         "date_format_analysis": {"is_date": True, "formats": []}}]}
     assert "code_list_terms" not in _cols(to_schema_only(res))["VISIT"]
+
+
+# --- review round 2 regressions (synthetic values only) ---
+
+
+def _review2_frame() -> pd.DataFrame:
+    rows = range(400)
+    return pd.DataFrame(
+        {
+            "PERSON_CODE": [["ALFA", "BRAVO"][i % 2] for i in rows],
+            "COUNTRY": ["USA"] * 400,
+            "INVID": [["INV A", "INV B"][i % 2] for i in rows],
+            "VISIT": [["2024-01-15", "01/16/2024"][i % 2] for i in rows],
+            "VISITTM": [["08:30:00", "09:15:00"][i % 2] for i in rows],
+            "TEMP": [["36.5 C", "37.2 C", "98.5 %"][i % 3] for i in rows],
+            "VISIT_NAME": [["V10", "V11"][i % 2] for i in rows],
+            "VISIT_LABEL": [["Unscheduled follow-up telephone contact after discharge",
+                             "Scheduled follow-up telephone contact after discharge"][i % 2] for i in rows],
+            "TREATMENT_ARM": [["Drug A 10 mg once daily for twelve weeks then taper",
+                               "Placebo matching Drug A once daily for twelve weeks"][i % 2] for i in rows],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "name, reason",
+    [
+        ("PERSON_CODE", "identifier"),
+        ("COUNTRY", "quasi_identifier_country"),
+        ("VISIT", "date_time"),
+        ("TEMP", "result"),
+    ],
+)
+def test_review2_leaks_are_closed(tmp_path, monkeypatch, name, reason):
+    df = _review2_frame()
+    res = _analyze(df, tmp_path, monkeypatch, labels={"PERSON_CODE": "Subject Identifier"})
+    col = _cols(res)[name]
+    assert "code_list" not in col, col
+    assert col["code_list_excluded"] == reason
+    assert "code_list_terms" not in _cols(to_schema_only(res))[name]
+
+
+def test_review2_raw_visit_and_arm_labels_kept(tmp_path, monkeypatch):
+    cols = _cols(_analyze(_review2_frame(), tmp_path, monkeypatch))
+    assert set(cols["VISIT_NAME"]["code_list"]) == {"V10", "V11"}
+    assert len(cols["VISIT_LABEL"]["code_list"]) == 2
+    assert len(cols["TREATMENT_ARM"]["code_list"]) == 2
+
+
+def test_schema_only_rechecks_dates_and_id_labels():
+    res = {"columns": [
+        {"name": "VISIT", "code_list": {"2024-01-15": 3, "01/16/2024": 3}},
+        {"name": "ALIAS", "label": "Patient code", "code_list": {"ALFA": 3, "BRAVO": 3}},
+    ]}
+    cols = _cols(to_schema_only(res))
+    assert cols["VISIT"]["code_list_excluded"] == "date_time"
+    assert cols["ALIAS"]["code_list_excluded"] == "identifier"

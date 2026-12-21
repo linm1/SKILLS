@@ -32,7 +32,7 @@ _CATEGORICAL_SUFFIXES = (
 )
 _ALLOWED = re.compile(
     r"^(?:[A-Z]{2}(?:%s)|VISIT|VISITNUM|EPOCH|ARMCD|ARM|ACTARMCD|ACTARM|SEX|RACE|ETHNIC|DOMAIN|"
-    r"PARAMCD|PARAM|AVISIT|TRTP|TRTA|AGEU|\w*FL|\w*UNITS?)$" % _CATEGORICAL_SUFFIXES,
+    r"PARAMCD|PARAM|AVISIT|TRTP|TRTA|AGEU|\w*FL|\w*UNITS?|(?:\w+_)?(?:VISIT|ARM)(?:_\w+)?)$" % _CATEGORICAL_SUFFIXES,
     re.IGNORECASE,
 )
 _IDENTIFIER = re.compile(
@@ -42,6 +42,13 @@ _IDENTIFIER = re.compile(
     re.IGNORECASE,
 )
 _DATE_NAME = re.compile(r"(?:DTC|DTM|DT|TM|DY|DUR|DATE|TIME)$", re.IGNORECASE)
+_ID_LABEL = re.compile(
+    r"\b(?:subject|patient|participant|site|cent(?:er|re)|investigator|screening|randomi[sz]ation)\b.*"
+    r"\b(?:id|identifier|number|no|code|initials|name)\b",
+    re.IGNORECASE,
+)
+# date or clock fragments in any common layout: 2024-01-15, 01/16/2024, 15.01.2024, 08:30
+_DATE_TIME_SHAPE = r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}|\b\d{1,2}:\d{2}"
 _DATE_FORMAT = re.compile(
     r"^(?:DATE|DATETIME|TIME|E8601|YYMMDD|MMDDYY|DDMMYY|IS8601|MONYY|YYMON)", re.IGNORECASE
 )
@@ -55,15 +62,14 @@ _FREE_TEXT = re.compile(
 _CODED_NUMERIC = re.compile(
     r"^(?:VISITNUM|[A-Z]{2}TPTNUM|AVISITN|PARAMN|TRTPN|TRTAN|SEXN|RACEN|ETHNICN|ARMN)$", re.IGNORECASE
 )
-# preferred order: a real site/centre column before investigator id
+# preferred order; investigators are never counted as sites
 _SITE_COLUMNS = (
     re.compile(r"^SITE(?:ID|NO|NUM)?$", re.IGNORECASE),
     re.compile(r"^(?:SITE\w*|CENT(?:RE|ER)\w*)$", re.IGNORECASE),
-    re.compile(r"^INVID$", re.IGNORECASE),
 )
 # a digit run of 2+ in a value without spaces: S01, 1001, 001-002, ABC-01-0003
 _CODE_SHAPE = r"^\S*\d{2}\S*$"
-_DECIMAL = r"^\s*[-+]?\d+\.\d+\s*$"
+_DECIMAL = r"^\s*[-+]?\d*\.\d+\s*[A-Za-z%/^°]{0,8}\s*$"
 _DECIMAL_SHARE = 0.7
 _ID_LIKE_SHARE = 0.8
 _ONE_PER_ROW = 0.9
@@ -104,6 +110,15 @@ def find_site_column(names: Sequence[str]) -> Optional[str]:
             if pattern.match(str(name).strip()):
                 return name
     return None
+
+
+def terms_look_like_dates(values: Iterable[Any]) -> bool:
+    series = pd.Series(list(set(str(v).strip() for v in values)), dtype=object)
+    return len(series) > 0 and bool(series.str.contains(_DATE_TIME_SHAPE).mean() >= 0.5)
+
+
+def label_says_identifier(label: Optional[str]) -> bool:
+    return bool(label) and bool(_ID_LABEL.search(str(label)))
 
 
 def terms_look_like_results(values: Iterable[Any]) -> bool:
@@ -174,6 +189,8 @@ def classify(
     by_name = name_reason(name)  # identifier, date_time, result, free_text by name
     if by_name:
         return by_name
+    if not allowed and label_says_identifier(label):
+        return "identifier"
 
     values = non_missing(series)
     is_numeric = pd.api.types.is_numeric_dtype(series)
@@ -186,7 +203,10 @@ def classify(
     if _holds_temporal_values(series, values):
         return "date_time"
     if has_values:
-        if _date_analyzer.analyze_date_series(distinct.head(_MAX_DATE_PROBES)).get("is_date", False):
+        probes = distinct.head(_MAX_DATE_PROBES)
+        if _date_analyzer.analyze_date_series(probes).get("is_date", False):
+            return "date_time"
+        if terms_look_like_dates(probes):
             return "date_time"
 
     if has_values:
