@@ -97,10 +97,10 @@ async def _analyze_single(args) -> int:
     return 0 if result.get("success") else 1
 
 
-async def _analyze_batch(args, out_dir: Path) -> int:
+async def _analyze_batch(args, data_dir: Path, out_dir: Path) -> int:
     analyzer = _create_analyzer(threshold=args.threshold, debug=args.debug)
     result = await analyzer.analyze_folder(
-        folder_path=args.path,
+        folder_path=str(data_dir),
         recursive=args.recursive,
         max_files=args.max_files,
         ctx=None,
@@ -111,19 +111,19 @@ async def _analyze_batch(args, out_dir: Path) -> int:
         return 1
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    data_dir = _resolved(args.path)
     written = 0
     refused_writes = 0
     for file_result in result.get("results", []):
         file_path = Path(file_result.get("file_path", ""))
         if not file_path.name:
             continue
-        out_path = _out_path(file_path, Path(args.path), out_dir)
-        if _is_inside(_resolved(out_path), data_dir):
+        out_path = _out_path(file_path, data_dir, out_dir)
+        if _is_inside(_resolved(out_path), _resolved(data_dir)):
             print(f"Error: refusing to write {out_path} inside the analyzed folder", file=sys.stderr)
             refused_writes += 1
             continue
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.unlink(missing_ok=True)  # a hard link here must not truncate the file it shares
         _write_json(_finalize_result(file_result, args), out_path, args.indent)
         written += 1
 
@@ -134,18 +134,18 @@ async def _analyze_batch(args, out_dir: Path) -> int:
         f"{written} JSON files written, {refused_writes} refused.",
         file=sys.stderr,
     )
-    _print_json(
-        {
-            "success": True,
-            "folder_path": result.get("folder_path"),
-            "successful_analyses": successful,
-            "failed_analyses": failed,
-            "json_files_written": written,
-            "refused_writes": refused_writes,
-            "out_dir": str(out_dir),
-        },
-        args.indent,
-    )
+    summary = {
+        "success": True,
+        "folder_path": result.get("folder_path"),
+        "successful_analyses": successful,
+        "failed_analyses": failed,
+        "json_files_written": written,
+        "refused_writes": refused_writes,
+        "out_dir": str(out_dir),
+    }
+    if args.schema_only:  # folder names may carry study or site codes
+        summary.update(folder_path=data_dir.name, out_dir=out_dir.name, schema_only=True)
+    _print_json(summary, args.indent)
 
     return 0 if failed == 0 and refused_writes == 0 else 1
 
@@ -153,14 +153,18 @@ async def _analyze_batch(args, out_dir: Path) -> int:
 def _cmd_analyze(args) -> int:
     path = Path(args.path)
     if path.is_dir() or args.batch:
+        if not path.is_dir():
+            return _refuse("folder mode needs an existing folder", args)
+        # resolve once so the guard and the scan see the same folder (symlink/..)
+        data_dir = path.resolve()
         out_dir = Path(args.out_dir or _DEFAULT_OUT_DIR).resolve()
-        if _is_inside(_resolved(out_dir), _resolved(path)):
+        if _is_inside(_resolved(out_dir), _resolved(data_dir)):
             return _refuse(
-                f"output directory {out_dir} is inside the analyzed folder; "
+                "output directory is the analyzed folder or inside it; "
                 "choose --out-dir outside the data folder",
                 args,
             )
-        return asyncio.run(_analyze_batch(args, out_dir))
+        return asyncio.run(_analyze_batch(args, data_dir, out_dir))
     if args.out_dir is not None:
         return _refuse("--out-dir is only for folder mode; use --output for a single file", args)
     return asyncio.run(_analyze_single(args))

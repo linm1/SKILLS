@@ -187,3 +187,74 @@ def test_empty_out_dir_with_single_file_is_refused(tmp_path, monkeypatch):
     data = _make_data(tmp_path, monkeypatch)
 
     assert _run(["analyze", str(data / "dm.sas7bdat"), "--out-dir="]) == 2
+
+
+def test_batch_on_a_regular_file_is_refused(tmp_path, monkeypatch, capsys):
+    data = _make_data(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+
+    code = _run(["analyze", str(data / "dm.sas7bdat"), "--batch", "--recursive", "--out-dir", str(out)])
+
+    assert code == 2
+    assert json.loads(capsys.readouterr().out)["success"] is False
+    assert not out.exists()
+
+
+def test_refusal_json_names_no_path(tmp_path, monkeypatch, capsys):
+    data = _make_data(tmp_path, monkeypatch)
+
+    _run(["analyze", str(data), "--out-dir", str(data / "json")])
+
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert str(tmp_path) not in error and "json" not in error
+
+
+def test_schema_only_summary_keeps_folder_names_only(tmp_path, monkeypatch, capsys):
+    data = _make_data(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+
+    assert _run(["analyze", str(data), "--out-dir", str(out), "--schema-only"]) == 0
+
+    text = capsys.readouterr().out
+    summary = json.loads(text)
+    assert (summary["folder_path"], summary["out_dir"], summary["schema_only"]) == ("data", "out", True)
+    assert str(tmp_path) not in text
+
+
+def test_hard_link_in_out_dir_does_not_overwrite_data(tmp_path, monkeypatch):
+    data = _make_data(tmp_path, monkeypatch)
+    keep = data / "keep.txt"
+    keep.write_text("made-up data", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    os.link(str(keep), str(out / "dm.json"))
+
+    assert _run(["analyze", str(data), "--out-dir", str(out)]) == 0
+
+    assert keep.read_text(encoding="utf-8") == "made-up data"
+    assert json.loads((out / "dm.json").read_text(encoding="utf-8"))["success"] is True
+
+
+def test_guard_and_scan_use_the_same_folder_through_symlink_dotdot(tmp_path, monkeypatch):
+    # /work/alias -> /archive/nested; "alias/.." is /archive to the OS but /work to normpath
+    archive = tmp_path / "archive"
+    (archive / "nested").mkdir(parents=True)
+    (archive / "dm.sas7bdat").write_bytes(b"")
+    work = tmp_path / "work"
+    work.mkdir()
+    try:
+        os.symlink(str(archive / "nested"), str(work / "alias"), target_is_directory=True)
+    except (OSError, NotImplementedError):
+        import pytest
+        pytest.skip("symlinks not available")
+    seen = []
+
+    class _Recorder(_FakeAnalyzer):
+        async def analyze_folder(self, folder_path, recursive, max_files, ctx):
+            seen.append(folder_path)
+            return await super().analyze_folder(folder_path, recursive, max_files, ctx)
+
+    monkeypatch.setattr(cli, "_create_analyzer", lambda **kw: _Recorder([archive / "dm.sas7bdat"]))
+
+    assert _run(["analyze", str(work / "alias") + os.sep + "..", "--out-dir", str(work / "out")]) == 0
+    assert seen == [str(archive.resolve())]
