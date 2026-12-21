@@ -10,6 +10,8 @@ from pathlib import Path
 
 _SAS_FILE_GLOB = "*.sas7bdat"
 _SAS_FILE_EXT = ".sas7bdat"
+_DEFAULT_OUT_DIR = "sas-schema-out"
+_EXIT_USAGE = 2
 
 
 def _write_json(data: dict, output_path: Path, indent: int) -> None:
@@ -58,6 +60,30 @@ def _find_sas_files(root: str, recursive: bool, max_files: int = 0) -> list:
     return found
 
 
+def _refuse(message: str, args) -> int:
+    print(f"Error: {message}", file=sys.stderr)
+    _print_json({"success": False, "error": message}, args.indent)
+    return _EXIT_USAGE
+
+
+def _resolved(path) -> str:
+    return os.path.normcase(str(Path(path).resolve()))
+
+
+def _is_inside(child: str, parent: str) -> bool:
+    return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
+
+
+def _out_path(file_path: Path, folder: Path, out_dir: Path) -> Path:
+    try:
+        rel = Path(os.path.relpath(str(file_path), str(folder)))
+    except ValueError:  # different drive on Windows
+        rel = Path(file_path.name)
+    if ".." in rel.parts:
+        rel = Path(file_path.name)
+    return out_dir / rel.with_suffix(".json")
+
+
 async def _analyze_single(args) -> int:
     analyzer = _create_analyzer(threshold=args.threshold, debug=args.debug)
     result = _finalize_result(await analyzer.analyze_file(args.path, None), args)
@@ -71,10 +97,10 @@ async def _analyze_single(args) -> int:
     return 0 if result.get("success") else 1
 
 
-async def _analyze_batch(args) -> int:
+async def _analyze_batch(args, data_dir: Path, out_dir: Path) -> int:
     analyzer = _create_analyzer(threshold=args.threshold, debug=args.debug)
     result = await analyzer.analyze_folder(
-        folder_path=args.path,
+        folder_path=str(data_dir),
         recursive=args.recursive,
         max_files=args.max_files,
         ctx=None,
@@ -84,12 +110,22 @@ async def _analyze_batch(args) -> int:
         print(f"Error: {result.get('error', 'Unknown error')}", file=sys.stderr)
         return 1
 
+    out_dir.mkdir(parents=True, exist_ok=True)
     written = 0
+    refused_writes = 0
     for file_result in result.get("results", []):
         file_path = Path(file_result.get("file_path", ""))
         if not file_path.name:
             continue
-        out_path = file_path.with_suffix(".json")
+        out_path = _out_path(file_path, data_dir, out_dir)
+        # a hard link may share the data folder's file; refuse instead of truncating it
+        if _is_inside(_resolved(out_path), _resolved(data_dir)) or (
+            out_path.is_file() and out_path.stat().st_nlink > 1
+        ):
+            print(f"Error: refusing to write {out_path} inside the analyzed folder", file=sys.stderr)
+            refused_writes += 1
+            continue
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         _write_json(_finalize_result(file_result, args), out_path, args.indent)
         written += 1
 
@@ -97,27 +133,43 @@ async def _analyze_batch(args) -> int:
     failed = result.get("failed_analyses", 0)
     print(
         f"Batch complete: {successful} succeeded, {failed} failed. "
-        f"{written} JSON files written.",
+        f"{written} JSON files written, {refused_writes} refused.",
         file=sys.stderr,
     )
-    _print_json(
-        {
-            "success": True,
-            "folder_path": result.get("folder_path"),
-            "successful_analyses": successful,
-            "failed_analyses": failed,
-            "json_files_written": written,
-        },
-        args.indent,
-    )
+    summary = {
+        "success": True,
+        "folder_path": result.get("folder_path"),
+        "successful_analyses": successful,
+        "failed_analyses": failed,
+        "json_files_written": written,
+        "refused_writes": refused_writes,
+        "out_dir": str(out_dir),
+    }
+    if args.schema_only:  # folder names may carry study or site codes
+        del summary["folder_path"], summary["out_dir"]
+        summary["schema_only"] = True
+    _print_json(summary, args.indent)
 
-    return 0 if failed == 0 else 1
+    return 0 if failed == 0 and refused_writes == 0 else 1
 
 
 def _cmd_analyze(args) -> int:
     path = Path(args.path)
     if path.is_dir() or args.batch:
-        return asyncio.run(_analyze_batch(args))
+        if not path.is_dir():
+            return _refuse("folder mode needs an existing folder", args)
+        # resolve once so the guard and the scan see the same folder (symlink/..)
+        data_dir = path.resolve()
+        out_dir = Path(args.out_dir or _DEFAULT_OUT_DIR).resolve()
+        if _is_inside(_resolved(out_dir), _resolved(data_dir)):
+            return _refuse(
+                "output directory is the analyzed folder or inside it; "
+                "choose --out-dir outside the data folder",
+                args,
+            )
+        return asyncio.run(_analyze_batch(args, data_dir, out_dir))
+    if args.out_dir is not None:
+        return _refuse("--out-dir is only for folder mode; use --output for a single file", args)
     return asyncio.run(_analyze_single(args))
 
 
@@ -199,6 +251,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output",
         metavar="FILE",
         help="Single-file mode: write JSON to this file instead of stdout",
+    )
+    p_analyze.add_argument(
+        "--out-dir",
+        metavar="DIR",
+        help="Folder mode: write per-file JSON here, mirroring relative paths "
+        f"(default: ./{_DEFAULT_OUT_DIR}); must be outside the analyzed folder",
     )
     p_analyze.add_argument(
         "--schema-only",

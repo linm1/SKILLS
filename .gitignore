@@ -11,6 +11,7 @@ __pycache__/
 /pytest.ini
 /*-workspace/
 /.github/skills/*/tests/
+!/.github/skills/sas-schema/tests/
 /.github/skills/*/evals/
 /.github/skills/x-post-fetch/scripts/bench_discovery.py
 /.github/skills/x-post-fetch/scripts/test_*.py
