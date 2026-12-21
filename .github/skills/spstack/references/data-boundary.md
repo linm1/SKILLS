@@ -14,7 +14,7 @@ Subject IDs, dates, values and free text never leave the local zone.
 
 ## What may cross
 
-**1. Schema JSON, schema-only.** Run sas-schema with `--schema-only`. It keeps names, labels, types, file labels, date formats and partial-date flags. It drops row counts, unique counts, code-list values and their frequencies, and date match counts. It reduces file paths to the file name and replaces error text, since a reader error can quote file bytes. A frequency of 1 on a rare race, country or site value can point at one person. On files with 20 rows or fewer, the plain output lists raw values of most columns.
+**1. Schema JSON, schema-only.** Run sas-schema with `--schema-only`. It keeps names, labels, types, file labels, date formats and partial-date flags. It drops row counts, unique counts, code-list frequencies and date match counts. It keeps categorical code-list terms (test codes, categories, units, visit and arm names, never identifiers, results or dates). It reduces file paths to the file name and replaces error text, since a reader error can quote file bytes. A frequency of 1 on a rare race, country or site value can point at one person. On files with 20 rows or fewer, the plain output lists raw values of most columns.
 
 Labels are free text from SAS metadata. The human skims them once before the JSON crosses.
 

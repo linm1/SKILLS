@@ -7,6 +7,7 @@ from typing import Any, Dict
 import pandas as pd
 import pyreadstat
 
+from .codelist_rules import code_list_fields, find_site_column
 from .date_analyzer import DateFormatAnalyzer
 from .type_analyzer import DataTypeAnalyzer
 
@@ -35,7 +36,7 @@ def _read_sas7bdat_with_fallback(file_path: str):
 class SasSchemaAnalyzer:
     """Portable SAS schema analysis engine."""
 
-    def __init__(self, code_list_threshold: float = 0.15, debug: bool = False):
+    def __init__(self, code_list_threshold: float = 0.05, debug: bool = False):
         self.code_list_threshold = code_list_threshold
         self.debug = debug
         self.date_analyzer = DateFormatAnalyzer()
@@ -89,6 +90,11 @@ class SasSchemaAnalyzer:
                 "columns": [],
             }
 
+            site_name = find_site_column(list(df.columns))
+            site_series = df[site_name] if site_name is not None else None
+            formats = getattr(meta, "formats", None) or {}
+            value_labels = getattr(meta, "variable_value_labels", None) or {}
+
             for col_name in df.columns:
                 unique_count = int(nunique_counts[col_name])
                 column_label = meta.column_names_to_labels.get(col_name, None)
@@ -110,19 +116,19 @@ class SasSchemaAnalyzer:
                     if date_analysis.get("is_date", False):
                         col_info["date_format_analysis"] = date_analysis
 
-                low_cardinality = unique_count <= 20
-                below_threshold = row_count <= 20 or (
-                    row_count > 0 and unique_count / row_count < self.code_list_threshold
+                col_info.update(
+                    code_list_fields(
+                        col_name,
+                        df[col_name],
+                        self.code_list_threshold,
+                        row_count,
+                        label=column_label,
+                        sas_format=formats.get(col_name),
+                        site_series=site_series,
+                        all_names=df.columns,
+                        has_value_labels=col_name in value_labels,
+                    )
                 )
-
-                if (
-                    low_cardinality
-                    and below_threshold
-                    and not self.type_analyzer.is_id_like_column(col_name, df[col_name])
-                    and not self.type_analyzer.is_result_column(col_name, df[col_name])
-                ):
-                    value_counts = df[col_name].value_counts(dropna=False).to_dict()
-                    col_info["code_list"] = {str(key): int(value) for key, value in value_counts.items()}
 
                 schema["columns"].append(col_info)
 

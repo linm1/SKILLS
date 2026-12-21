@@ -22,7 +22,17 @@ def _print_json(data: dict, indent: int) -> None:
     print(json.dumps(data, indent=indent, default=str))
 
 
-def _create_analyzer(*, threshold: float = 0.15, debug: bool = False):
+def _threshold(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number between 0.0 and 1.0")
+    if not 0.0 <= value <= 1.0:
+        raise argparse.ArgumentTypeError("must be between 0.0 and 1.0")
+    return value
+
+
+def _create_analyzer(*, threshold: float = 0.05, debug: bool = False):
     try:
         from .core import SasSchemaAnalyzer
     except ModuleNotFoundError as exc:
@@ -242,10 +252,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_analyze.add_argument(
         "--threshold",
-        type=float,
-        default=0.15,
+        type=_threshold,
+        default=0.05,
         metavar="F",
-        help="Code list detection threshold 0.0-1.0 (default: 0.15)",
+        help="Code list: unique/non-missing at or below F, 0.0-1.0 (default: 0.05)",
     )
     p_analyze.add_argument(
         "--output",
@@ -261,7 +271,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument(
         "--schema-only",
         action="store_true",
-        help="Omit row counts, unique counts, code list values and date match statistics",
+        help="Omit row counts, unique counts, code list counts and date match statistics",
     )
     p_analyze.add_argument("--debug", action="store_true", help="Enable verbose logging")
     p_analyze.set_defaults(func=_cmd_analyze)

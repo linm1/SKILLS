@@ -56,6 +56,28 @@ The bundle targets **Python 3.8+ on Linux, macOS, or Windows**. The source uses 
    - CLI behavior changes: run one focused `list` or `analyze` command against a small test file or folder
    - Output contract changes: confirm the JSON parses and batch mode still writes `.json` files under `--out-dir`, none in the data folder
 
+## Code lists
+
+A code list is the set of unique terms of a categorical column (`--TESTCD`, `--CAT`, severity, outcome, units, `VISIT`, `VISITNUM`, `EPOCH`, `ARM`, `SEX`, `RACE`, ...). Selection is automatic and deterministic ([codelist_rules.py](./scripts/portable_sas_schema/core/codelist_rules.py)). A column is first checked against exclusion rules, then against the threshold.
+
+| `code_list_excluded` | Meaning |
+|---|---|
+| `identifier` | Subject, site, investigator, study, sequence or link name (`USUBJID`, `SITEID`, `INVNAM`, `PATNO`, `--SEQ`, `--SPID`, names ending `ID`/`NO`/`NUMBER`) |
+| `id_like_values` | Character values shaped like codes (`S001`, `001-002`, `ABC-01-0003`) or about one distinct value per row |
+| `quasi_identifier_country` | `COUNTRY` where some country has a single site (it would identify the center) |
+| `date_time` | Date/time names (`--DTC`, `--DY`, `--DUR`, ...), SAS date formats, or date-shaped values |
+| `result` | `--ORRES`, `--STRESC`, `--STRESN`, `AVAL`, `BASE`, `CHG`, `*RESULT`, `*VALUE` (units such as `--ORRESU` are allowed) |
+| `free_text` | `--TERM`, `--MODIFY`, `--COVAL`, comments, "specify/other" fields, long or multi-word text |
+| `numeric_measurement` | Numeric columns other than coded ones (`VISITNUM`, `--TPTNUM`, `*N` twins such as `AVISITN`, columns with SAS value labels) |
+| `all_missing` | No non-missing values |
+| `above_threshold` | Too many distinct terms (below) |
+
+Threshold: with n non-missing values and u distinct non-missing values, a column qualifies when `u <= max(F * n, 10)` and `u <= 200`, where F is `--threshold` (default 0.05, 0.0-1.0). Missing values (NaN or blank) are not terms and not part of n or u. The floor of 10 keeps `SEX` and `RACE` on small files.
+
+Per column the output has either `code_list` (`{term: count}`) with `code_list_coverage_pct` (share of rows holding one of the terms, 1 decimal) and `missing_count`, or `code_list_excluded` (reason only, never values).
+
+`--schema-only` emits `has_code_list: true`, `code_list_terms` (sorted terms, no counts) and `code_list_coverage_pct` for qualifying columns, and `code_list_excluded` otherwise. It re-checks the name and value-shape rules on the terms before emitting them, so identifiers, results and dates never appear.
+
 ## Decision Points
 
 - If `sas-schema` already exists on `PATH`, ignore it unless the user explicitly asks for the installed command. Prefer the bundled runner so the skill stays portable.
@@ -63,8 +85,8 @@ The bundle targets **Python 3.8+ on Linux, macOS, or Windows**. The source uses 
 - Prefer `list` before `analyze` when the user does not yet know which SAS files exist.
 - Prefer single-file `analyze` with `--output` when the user wants one stable JSON artifact.
 - Prefer batch `analyze` only for directories, and cap scope with `--max-files` when the directory contents are uncertain.
-- Increase `--threshold` when too many columns are treated as categorical; decrease it when expected code lists are missing.
-- Use `--schema-only` whenever the JSON will be sent to an AI model: it drops `row_count`, `unique_count`, `code_list` values (replaced by `"has_code_list": true`), and date `match_*`/`partial_date_analysis` statistics so no subject-level data leaves the machine.
+- A column qualifies for a code list when unique/non-missing is at or below `--threshold` (default 0.05, with a floor of 10 terms and a cap of 200). Raise `--threshold` when a categorical column reports `above_threshold`; lower it for fewer lists. Raising it never admits identifiers, results or dates: those are excluded by name and value shape first.
+- Use `--schema-only` whenever the JSON will be sent to an AI model: it drops `row_count`, `unique_count`, code list counts and `missing_count`, and date `match_*`/`partial_date_analysis` statistics. It keeps the categorical terms (see Code lists) so no subject-level data leaves the machine.
 - Use `--debug` only when diagnosing parser or metadata issues. Normal JSON consumers should ignore stderr.
 - If the user asks for MCP server features or SDTM Excel parsing, treat that as a separate expansion unless they explicitly want those modules bundled into this skill too.
 

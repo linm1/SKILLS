@@ -77,7 +77,7 @@ def _expected_file_result() -> dict:
                 "name": "USUBJID",
                 "label": "Unique Subject Identifier",
                 "sas_data_type": "character",
-                "has_code_list": True,
+                "code_list_excluded": "identifier",
             },
             {
                 "name": "BRTHDTC",
