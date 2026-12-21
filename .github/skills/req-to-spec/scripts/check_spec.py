@@ -159,8 +159,8 @@ def check_ledger_row(row: List[str], test_ids: set, errors: List[str]) -> Option
     return status
 
 
-def check_ledger(sections, required: List[str], test_ids: set, errors: List[str]) -> List[str]:
-    """Check section 9 and return the Escalated IDs."""
+def check_ledger(sections, required: List[str], test_ids: set, errors: List[str], known_parts: bool = True) -> List[str]:
+    """Check section 9 and return the Escalated IDs. known_parts=False skips 'unknown ID' (bad language/mode)."""
     if 9 not in sections:
         return []
     rows = [r for r in table_rows(sections[9][1]) if r and LEDGER_ID.match(r[0])]
@@ -176,7 +176,7 @@ def check_ledger(sections, required: List[str], test_ids: set, errors: List[str]
     for i, n in seen.items():
         if n > 1:
             errors.append("section 9: duplicate ledger rows for %s (%d rows, keep one)" % (i, n))
-        if i not in required:
+        if known_parts and i not in required:
             errors.append("section 9: unknown ID %s (not required for this mode and language)" % i)
     return escalated
 
@@ -206,7 +206,7 @@ def validate(text: str, checklist_text: str) -> Tuple[List[str], int]:
     check_headings(sections, errors)
     test_ids = check_tests(sections, errors)
     required = required_ids(parse_checklist(checklist_text), lang, mode, errors)
-    escalated = check_ledger(sections, required, test_ids, errors)
+    escalated = check_ledger(sections, required, test_ids, errors, known_parts=bool(lang and mode))
     check_prompt(sections, escalated, errors)
     if mode and "clinical" in mode.lower() and 6 in sections and "synthetic" not in sections[6][1].lower():
         errors.append("section 6: Clinical mode must say that tests and examples use synthetic data")

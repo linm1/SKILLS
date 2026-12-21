@@ -8,7 +8,7 @@ Rule owner names the place to cite: a reference file in the `qc-clinical-program
 
 - **A-01** Empty input: say what happens with 0 rows, a 0-byte file and an empty folder (error, empty output or no-op) and the exit code.
 - **A-02** Encoding and line endings: name the input encoding (UTF-8, UTF-8 with BOM, cp1252), the output encoding, and whether CRLF and LF are both accepted.
-- **A-03** Very large inputs: state the largest expected input and whether the tool streams or loads it all into memory.
+- **A-03** Very large inputs: state the largest expected input (mark it [ASSUMED] if the user gave none) and whether the tool streams or loads it all into memory.
 - **A-04** Duplicates and key collisions: name the key, and say what happens when two inputs share it (first wins, last wins, error).
 - **A-05** Deterministic output order: name the sort keys and the tie-break so two runs give byte-identical output.
 - **A-06** Idempotent rerun: say what happens when the output already exists; never silently overwrite (fail, write `-v2`, or require `--force`).
@@ -38,7 +38,7 @@ Rule owner names the place to cite: a reference file in the `qc-clinical-program
 - **RS-02** Non-UTF-8 paths: use `PathBuf` and `OsStr` for paths; say what happens when a name is not valid UTF-8.
 - **RS-03** Deterministic output: use `BTreeMap` or an explicit sort; `HashMap` iteration order changes between runs.
 - **RS-04** Integer math: use checked or saturating arithmetic where overflow is possible; say which casts can truncate.
-- **RS-05** Links and loops: say how symlinks, hardlinks and directory loops are handled (follow, skip or error).
+- **RS-05** Links and loops: say how symlinks, hardlinks and directory loops are handled, including "not detected" for hardlinks where stable Rust has no portable file-identity call (follow, skip or error).
 - **RS-06** Rounding: `f64::round` rounds half away from zero and `round_ties_even` does not; name the one used and test a tie.
 
 ## Part TS: TypeScript
@@ -68,11 +68,11 @@ Rule owner names the place to cite: a reference file in the `qc-clinical-program
 - **C-14** Baseline flag: ABLFL is set at most once per USUBJID x PARAMCD x BASETYPE; state the baseline rule and the tie-break. Rule owner: ADaMIG; references/adam-business-rules.md.
 - **C-15** define.xml version: 2.0 vs 2.1 differ (namespace, Origin Type and Source, Standards, HasNoData); name the version the tool reads or writes. Rule owner: CDISC Define-XML specification; references/esub-qc.md.
 - **C-16** Pinnacle 21: pin the engine version and the rule configuration (FDA vs PMDA) so results are repeatable. Rule owner: Pinnacle 21 documentation; references/esub-qc.md.
-- **C-17** aCRF annotations: page numbers, form-to-visit matching, forms used at several visits, and drift between annotation text and the CRF version. Rule owner: references/esub-qc.md; references/sdtm-qc.md.
+- **C-17** aCRF annotations: page numbers, form-to-visit matching, forms used at several visits, and drift between annotation text and the CRF version. Rule owner: none in this repo yet (esub-qc.md and sdtm-qc.md only mention the aCRF); mark the rules [ASSUMED] and Escalate the open ones.
 - **C-18** TLF counts: zero counts and Big N (the per-arm denominator) follow the display rules in the SAP and shell; state them. Rule owner: references/tlf-business-rules.md.
 - **C-19** QC independence: production and QC programs share no study-specific code; say how the tool keeps them separate. Rule owner: references/tlf-qc.md; references/adam-qc.md.
 - **C-20** Collation: SAS sort and Python or Rust code-point order differ in case and punctuation; name the order used. Rule owner: SAS documentation on sort order.
-- **C-21** Subject data: only synthetic fixtures in tests and examples; summaries suppress small cells (counts 1 to 4 show as `<5`). Rule owner: references/tlf-qc.md; data boundary in the `spstack` skill.
+- **C-21** Subject data: only synthetic fixtures in tests and examples; summaries suppress small cells (counts 1 to 4 show as `<5`). Rule owner: data boundary in the `spstack` skill (references/data-boundary.md).
 - **C-22** SAS formats: no user-defined SAS formats in submission datasets; say how a format is expanded to a value if the tool meets one. Rule owner: FDA Study Data Technical Conformance Guide; references/esub-qc.md.
 
 ## Part S: Statistical

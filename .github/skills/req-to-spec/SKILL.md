@@ -16,6 +16,7 @@ Work through the steps in order. Each ends with a "Done when" line. Do not start
 | `references/edge-case-checklist.md` | Step 4 |
 | `references/handoff-prompt.md` | Step 5 |
 | `scripts/check_spec.py` | Step 6 (Python 3.8+, standard library only) |
+| `examples/` | Two finished specs (clinical, general). Read one if unsure what "done" looks like. Every file here is validated by the unit tests. |
 
 ## Step 0. Intake and data gate
 
@@ -27,6 +28,7 @@ The data gate applies in every mode. This skill states it in full so it works wh
 - Acceptable inputs: the requirement text, metadata, `sas-schema analyze --schema-only` JSON (check for `"schema_only": true`), and synthetic fixtures.
 - Dataset and variable labels and free text in metadata can still carry subject information. Before you read any metadata file, ask the user to confirm they reviewed the labels.
 - The spec, its test vectors and the hand-off prompt use synthetic values only, for example USUBJID `SYN-001`.
+- General mode: the agent never runs the tool on the user's real files or folders; tests use synthetic fixtures.
 - If the requirement is to run a SAS/R derivation or do QC (not to build a tool), stop and route it to `spstack` or `qc-clinical-programming` (if installed).
 
 **Done when:** the Mode is chosen and no subject-level data was read.
@@ -35,7 +37,7 @@ The data gate applies in every mode. This skill states it in full so it works wh
 
 Find what the requirement leaves open. Ask at most 5 plain-English questions, ranked by the damage if you guess wrong. Give each question a recommended default so the user can answer "use defaults".
 
-- Any question the user does not answer becomes an `[ASSUMED]` line in section 8.
+- Every question ends up in section 8 as `- [ASSUMED] Qn: question? Default: X. If wrong: Y.` This includes questions the user answered with "use defaults" and, in a non-interactive run, every question (apply all defaults and go on).
 - If the requirement is too big for one spec (a whole product, many tools), scope a first useful slice. List the rest as Non-goals and next slices in section 1.
 - Do not ask what you can decide with a sensible default, or what the checklist in Step 4 will settle.
 
@@ -51,17 +53,20 @@ Example question: "Should the tool stop at the first mismatch or list all of the
    - **Rust**: a standalone binary with no runtime installed, or heavy file scanning and hashing.
    - **TypeScript**: browser UIs, local HTML viewers, VS Code extensions, Node and MCP tools.
 3. On a tie choose Python, and name the runner-up in one sentence in section 2.
+4. If the job needs a format the standard library cannot read or write (for example PDF), either scope the first slice to an exported text form (XFDF, CSV, XML) or pin one library under PY-06. Say which in section 2.
 
 **Done when:** the language is chosen with its reason.
 
 ## Step 3. Draft sections 1 to 8
 
-Read `references/spec-template.md` and fill sections 1 to 8 and the metadata header. Use exact values, tables and commands, not prose. A coding agent will treat every sentence as an instruction.
+Read `references/spec-template.md`, create the spec file now (path rules in Step 6), and fill sections 1 to 8 and the metadata header. Use exact values, tables and commands, not prose. A coding agent will treat every sentence as an instruction.
 
 - Section 5 holds rules as decision tables and formulas. Cite the IG section or SAS documentation for each clinical or statistical rule, or mark it `[ASSUMED]`.
 - Section 7 test vectors are literal inputs and outputs, covering the normal case, every boundary and every error exit code.
 
-**Done when:** sections 1 to 8 are filled with no angle-bracket placeholders left.
+A placeholder is a `<word>` at the start of a line or after a space, such as `<slug>`. Generic types such as `Vec<String>` and comparisons such as `<5` are fine. The validator checks section 10 only; check sections 1 to 8 yourself.
+
+**Done when:** sections 1 to 8 are filled with no placeholders left.
 
 ## Step 4. Self-check
 
@@ -77,7 +82,7 @@ Write section 9: exactly one row per required ID, with a Status:
 | Status | Meaning | Needs |
 |---|---|---|
 | Handled | The spec already covers it | A section or test ID in Where |
-| Patched | You found a gap and fixed the spec just now | A test ID in Where; patch the spec before the next row |
+| Patched | Step 4 made you add a rule or a test to the spec | A test ID in Where; patch the spec before the next row |
 | N/A | The item cannot apply | A reason |
 | Escalated | A human must decide | The question in plain English, also listed in section 8 |
 
@@ -95,16 +100,16 @@ Write section 10 from `references/handoff-prompt.md`: one fenced block, fully co
 
 ## Step 6. Validate and save
 
-1. Save to `docs/specs/<slug>.md` in the user's current project. The slug is lowercase with hyphens, at most 50 characters. Never overwrite: if the file exists, use `<slug>-v2.md`, then `-v3`, and so on.
+1. Save to the path the user gave, otherwise `docs/specs/SLUG.md` in the user's current project. SLUG is lowercase with hyphens, at most 50 characters. Never overwrite a file that existed before this run: if it exists, use `SLUG-v2.md`, then `-v3`, and so on. Editing the file you created in Step 3 is fine.
 2. Run `python <this skill folder>/scripts/check_spec.py <file>`. Fix the spec and rerun until it exits 0. If Python is not available, walk the checklist by hand and say the validator was not run.
-3. Tell the user: the file path, the Mode, the language, how many items were Patched and how many Escalated, and each Escalated question in plain English.
+3. Tell the user: the file path, the Mode, the language, the number of required checklist IDs, how many were Patched and how many Escalated, and each Escalated question in plain English.
 
 Example summary:
 
 ```text
 Saved docs/specs/usubjid-cross-check.md
 Mode: Clinical. Language: Python 3.8 (runner-up: Rust, only if you need one binary).
-Checklist: 40 items. 3 Patched, 1 Escalated.
+Checklist: 44 items (A, PY and C). 3 Patched, 1 Escalated.
 Question for you: LB has USUBJIDs that are missing from DM. Should the tool fail (exit 1) or only warn? (A-13)
 Next: paste section 10 into your coding agent.
 ```

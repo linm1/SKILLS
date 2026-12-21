@@ -134,6 +134,11 @@ class CheckSpecTests(unittest.TestCase):
     def test_bad_language(self):
         self.assertFails(build(lang_value="Go"), "Target language")
 
+    def test_bad_language_does_not_cascade_unknown_ids(self):
+        errors, _ = check_spec.validate(build(lang_value="Python 3.8"), CHECKLIST.read_text(encoding="utf-8"))
+        self.assertTrue(any("Target language" in e for e in errors), errors)
+        self.assertFalse(any("unknown ID" in e for e in errors), errors)
+
     def test_missing_section(self):
         self.assertFails(build(skip_heading="5. Core logic and domain rules"), "5.")
 

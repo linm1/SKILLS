@@ -1,6 +1,6 @@
 # Spec template
 
-Copy the skeleton below into `docs/specs/<slug>.md` and fill every part. Keep the metadata keys and the ten `## n.` headings exactly: `scripts/check_spec.py` matches them by number and keyword. The text in angle brackets and the italic lines are instructions to you; delete them. The saved spec has no angle-bracket placeholders left.
+Copy the skeleton below into the spec file (Step 6 of SKILL.md gives the path) and fill every part. Keep the metadata keys and the ten `## n.` headings exactly: `scripts/check_spec.py` matches them by number and keyword. The text in angle brackets and the italic lines are instructions to you; delete them. The saved spec has no angle-bracket placeholders left.
 
 Write for a coding agent that has not seen the chat. Every fact it needs is in the file. Use exact values, tables and commands, not prose. Use synthetic data only (made-up USUBJIDs such as SYN-001).
 
@@ -11,7 +11,7 @@ Write for a coding agent that has not seen the chat. Every fact it needs is in t
 
 - **Title:** <one line, what the tool does>
 - **Mode:** <General | Clinical | Statistical | Clinical+Statistical>
-- **Target language:** <Rust | Python | TypeScript>
+- **Target language:** <exactly one word: Rust, Python or TypeScript; the version goes on the next line>
 - **Runtime & dependencies:** <language version, OS, every dependency with an exact version, or "standard library only">
 - **Data boundary:** <what the tool and its agent may read; for example "requirement text, schema-only metadata and synthetic fixtures; no subject-level data">
 
@@ -49,7 +49,9 @@ Write for a coding agent that has not seen the chat. Every fact it needs is in t
 
 ## 7. Verification plan and test vectors
 
-*Name the tier of each check (see `spstack` verification tiers, if installed). Test vectors are exact: the literal input and the literal expected output or exit code. Cover the normal case, each boundary, and each error exit code. Test IDs run T-01, T-02, ...*
+*Name the tier of each check (see `spstack` verification tiers, if installed). Outside clinical derivations: tier 2 = synthetic fixtures run by the agent, tier 3 = the human runs the tool on real data.
+
+Table rules: write IDs bare (T-01, not `T-01` or **T-01**); never put a `|` inside a cell, even in backticks. Multi-line inputs or outputs go in fenced blocks above or below the table, named F-01 or "Block T-03", and the cell refers to them ("stdout equals Block T-03"). Test vectors are exact: the literal input and the literal expected output or exit code. Cover the normal case, each boundary, and each error exit code. Test IDs run T-01, T-02, ...*
 
 | Test ID | Scenario | Exact input | Expected output / exit code | Checklist IDs |
 |---|---|---|---|---|
@@ -59,7 +61,8 @@ Write for a coding agent that has not seen the chat. Every fact it needs is in t
 
 *One line each. [ASSUMED] is a default you chose; say what would change if it is wrong. [ESCALATED] is a question a human must answer before the agent builds that part.*
 
-- [ASSUMED] <statement>
+- [ASSUMED] Q1: <question>? Default: <value>. If wrong: <what changes>.
+- [ASSUMED] <a default or convention you chose>. If wrong: <what changes>.
 - [ESCALATED] <ledger ID>: <question in plain English>
 
 ## 9. Self-check ledger
