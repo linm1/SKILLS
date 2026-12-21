@@ -242,7 +242,7 @@ def classify(
         if not allowed and ids_look_like_codes(distinct):
             return "id_like_values"
 
-    if has_values and not allowed and terms_look_like_results(distinct):
+    if has_values and not is_exact_name(name) and terms_look_like_results(distinct):  # VISIT_TEMP 36.5
         return "result"
 
     if name.upper() == "COUNTRY" and _country_identifies_site(series, site_series):

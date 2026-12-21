@@ -36,12 +36,12 @@ def _term_shape_reason(name: str, label: Any, terms: list, is_date: bool) -> Opt
         return "date_time"
     if not is_exact_name(name) and label_says_identifier(label):
         return "identifier"
+    if not is_exact_name(name) and terms_look_like_results(terms):
+        return "result"
     if is_allowed_name(name):  # same exemption the analyzer gives, e.g. VISITNUM 101
         return None
     if ids_look_like_codes(terms):
         return "id_like_values"
-    if terms_look_like_results(terms):
-        return "result"
     return None
 
 

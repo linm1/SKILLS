@@ -432,6 +432,7 @@ def _review3_frame() -> pd.DataFrame:
             "PAINN": [[3, 8][i % 2] for i in rows],
             "VISIT": [["BASELINE", "FOLLOW-UP", "BASELINE", "2024-03-05"][i % 4] for i in rows],
             "VISIT_NAME": [["V10", "V11"][i % 2] for i in rows],
+            "VISIT_TEMP": [["36.5", "37.5"][i % 2] for i in rows],
         }
     )
 
@@ -439,6 +440,7 @@ def _review3_frame() -> pd.DataFrame:
 @pytest.mark.parametrize(
     "name, reason",
     [
+        ("VISIT_TEMP", "result"),  # loose name, decimal values
         ("VISIT_ID", "identifier"),
         ("VISIT_NOTE", "free_text"),
         ("VISIT_COMMENT", "free_text"),
@@ -475,11 +477,12 @@ def test_review3_raw_visit_name_still_kept(tmp_path, monkeypatch):
 def test_schema_only_rechecks_loose_names_labels_and_single_dates():
     res = {"columns": [
         {"name": "VISIT_ID", "code_list": {"V-A": 3}},
+        {"name": "VISIT_TEMP", "code_list": {"36.5": 3, "37.5": 3}},
         {"name": "VISIT_GROUP", "label": "Subject number", "code_list": {"ALFA": 3}},
         {"name": "VISIT", "code_list": {"BASELINE": 3, "FOLLOW-UP": 3, "2024-03-05": 1}},
         # is_date metadata alone must drop terms that do not look like dates
         {"name": "EPOCH", "code_list": {"SCREENING": 3}, "date_format_analysis": {"is_date": True}},
     ]}
     cols = _cols(to_schema_only(res))
-    assert [cols[n]["code_list_excluded"] for n in ("VISIT_ID", "VISIT_GROUP", "VISIT", "EPOCH")] == [
-        "identifier", "identifier", "date_time", "date_time"]
+    assert [cols[n]["code_list_excluded"] for n in ("VISIT_ID", "VISIT_TEMP", "VISIT_GROUP", "VISIT", "EPOCH")] == [
+        "identifier", "result", "identifier", "date_time", "date_time"]
