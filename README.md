@@ -9,6 +9,7 @@ Ready-to-use AI helper skills for VS Code Copilot Chat.
 - **qc-clinical-programming** — Independent QC for clinical-trial programming deliverables (SDTM, ADaM, TLFs, define.xml). No setup needed.
 - **spstack** — pstack for statistical programming: a self-verifying agent workflow for SDTM/ADaM/TLF work where subject data never reaches the model. Built on poteto's pstack (MIT); see `.github/skills/spstack/README.md`. No setup needed.
 - **finding-your-unknowns** — Surface gaps between a spec and the real codebase before implementing: bug fixes, feature scoping, UI/UX, backend tuning, mid-task checks, and pre/post-merge reviews. No setup needed.
+- **req-to-spec** — Turn a plain-English requirement into a checked technical spec plus a copy-paste hand-off prompt for an AI coding agent. Rust, Python or TypeScript, clinical-aware. No setup needed (Python 3.8+ for the optional validator).
 - **code-mode** — Batch multi-step file reads, searches, parallel shell probes, clean web extraction, and PDF/XLSX slicing into one bounded Python call to keep raw payloads out of context. Works on Python 3.8+ stdlib with no setup needed.
 - **x-post-fetch** — Retrieve and search public X posts, follow threads, and verify sources for numeric claims. Python 3 only.
 
