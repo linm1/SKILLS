@@ -62,21 +62,21 @@ A code list is the set of unique terms of a categorical column (`--TESTCD`, `--C
 
 | `code_list_excluded` | Meaning |
 |---|---|
-| `identifier` | Subject, site, investigator, study, sequence or link name (`USUBJID`, `SITEID`, `INVNAM`, `PATNO`, `--SEQ`, `--SPID`, names ending `ID`/`NO`/`NUMBER`) |
-| `id_like_values` | Character values shaped like codes (`S001`, `001-002`, `ABC-01-0003`) or about one distinct value per row |
-| `quasi_identifier_country` | `COUNTRY` where some country has a single site (it would identify the center) |
-| `date_time` | Date/time names (`--DTC`, `--DY`, `--DUR`, ...), SAS date formats, or date-shaped values |
-| `result` | `--ORRES`, `--STRESC`, `--STRESN`, `AVAL`, `BASE`, `CHG`, `*RESULT`, `*VALUE` (units such as `--ORRESU` are allowed) |
-| `free_text` | `--TERM`, `--MODIFY`, `--COVAL`, comments, "specify/other" fields, long or multi-word text |
+| `identifier` | Subject, site, investigator, study, sequence or link name (`USUBJID`, `SITEID`, `INVNAM`, `PATNO`, `--SEQ`, `--SPID`, names starting `ID` or ending `ID`/`NO`/`NUM`/`NUMBER`, such as `ID_SUBJ`, `SCREENNUM`) |
+| `id_like_values` | Character values shaped like codes (a run of 2+ digits with no spaces: `S01`, `1001`, `001-002`, `ABC-01-0003`; this also drops dose-like terms such as `10MG` under non-CDISC names) or about one distinct value per row |
+| `quasi_identifier_country` | `COUNTRY` unless the file has a site column and every country has 2 or more distinct non-blank sites (a single-site country identifies the center) |
+| `date_time` | Date/time names (`--DTC`, `--DY`, `--DUR`, ...), SAS date/time formats, date/time values, or date-shaped text (checked for every name, including `VISIT`) |
+| `result` | `--ORRES`, `--STRESC`, `--STRESN`, `AVAL`, `BASE`, `CHG`, `*RESULT`, `*VALUE`, `*READING`, `*MEASURE`, `*FINDING`, or mostly decimal numbers such as `36.5` (units such as `--ORRESU` are allowed) |
+| `free_text` | `--TERM`, `--MODIFY`, `--COVAL`, comments/notes/remarks, "specify/other" fields, long text (median over 40 characters or mostly 8+ words) |
 | `numeric_measurement` | Numeric columns other than coded ones (`VISITNUM`, `--TPTNUM`, `*N` twins such as `AVISITN`, columns with SAS value labels) |
 | `all_missing` | No non-missing values |
 | `above_threshold` | Too many distinct terms (below) |
 
-Threshold: with n non-missing values and u distinct non-missing values, a column qualifies when `u <= max(F * n, 10)` and `u <= 200`, where F is `--threshold` (default 0.05, 0.0-1.0). Missing values (NaN or blank) are not terms and not part of n or u. The floor of 10 keeps `SEX` and `RACE` on small files.
+Threshold: with n non-missing values and u distinct non-missing values, a column qualifies when `u <= max(F * n, 10)`, where F is `--threshold` (default 0.05, 0.0-1.0). Missing values (NaN or blank) are not terms and not part of n or u. The floor of 10 keeps `SEX` and `RACE` on small files.
 
 Per column the output has either `code_list` (`{term: count}`) with `code_list_coverage_pct` (share of rows holding one of the terms, 1 decimal) and `missing_count`, or `code_list_excluded` (reason only, never values).
 
-`--schema-only` emits `has_code_list: true`, `code_list_terms` (sorted terms, no counts) and `code_list_coverage_pct` for qualifying columns, and `code_list_excluded` otherwise. It re-checks the name and value-shape rules on the terms before emitting them, so identifiers, results and dates never appear.
+`--schema-only` emits `has_code_list: true`, `code_list_terms` (sorted terms, no counts) and `code_list_coverage_pct` for qualifying columns, and `code_list_excluded` otherwise. It re-checks the name rules, the date evidence and the id-like and decimal value shapes on the terms before emitting them, so identifiers, results and dates never appear. Terms carry no counts, but a rare term (for example an uncommon `RACE`) still appears once it qualifies.
 
 ## Decision Points
 
@@ -85,7 +85,7 @@ Per column the output has either `code_list` (`{term: count}`) with `code_list_c
 - Prefer `list` before `analyze` when the user does not yet know which SAS files exist.
 - Prefer single-file `analyze` with `--output` when the user wants one stable JSON artifact.
 - Prefer batch `analyze` only for directories, and cap scope with `--max-files` when the directory contents are uncertain.
-- A column qualifies for a code list when unique/non-missing is at or below `--threshold` (default 0.05, with a floor of 10 terms and a cap of 200). Raise `--threshold` when a categorical column reports `above_threshold`; lower it for fewer lists. Raising it never admits identifiers, results or dates: those are excluded by name and value shape first.
+- A column qualifies for a code list when unique/non-missing is at or below `--threshold` (default 0.05, with a floor of 10 terms). Raise `--threshold` when a categorical column reports `above_threshold`; lower it for fewer lists. Raising it never admits identifiers, results or dates: those are excluded by name and value shape first.
 - Use `--schema-only` whenever the JSON will be sent to an AI model: it drops `row_count`, `unique_count`, code list counts and `missing_count`, and date `match_*`/`partial_date_analysis` statistics. It keeps the categorical terms (see Code lists) so no subject-level data leaves the machine.
 - Use `--debug` only when diagnosing parser or metadata issues. Normal JSON consumers should ignore stderr.
 - If the user asks for MCP server features or SDTM Excel parsing, treat that as a separate expansion unless they explicitly want those modules bundled into this skill too.

@@ -5,6 +5,7 @@ identifiers (subject, site, investigator), results or dates. Names are matched
 case-insensitively; CDISC `--` means any two-letter domain prefix.
 """
 
+import datetime
 import re
 from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
 
@@ -13,7 +14,6 @@ import pandas as pd
 from .date_analyzer import DateFormatAnalyzer
 
 MIN_TERMS = 10
-MAX_TERMS = 200
 REASONS = (
     "identifier",
     "id_like_values",
@@ -38,7 +38,7 @@ _ALLOWED = re.compile(
 _IDENTIFIER = re.compile(
     r"^(?:USUBJID|SUBJID|SUBJ\w*|PATIENT\w*|PATNO|PTNO|PT|SITE\w*|CENT(?:RE|ER)\w*|INVID|INV\w*|STUDYID|"
     r"[A-Z]{2}(?:SPID|REFID|GRPID|LNKID|LNKGRP|SEQ)|SCR(?:NUM|NO)|SCREEN\w*NO|RAND(?:NO|NUM)|RAND\w*ID|"
-    r"\w*ID|\w*NO|\w*NUMBER)$",
+    r"ID\w*|\w*ID|\w*NO|\w*NUM|\w*NUMBER)$",
     re.IGNORECASE,
 )
 _DATE_NAME = re.compile(r"(?:DTC|DTM|DT|TM|DY|DUR|DATE|TIME)$", re.IGNORECASE)
@@ -46,18 +46,25 @@ _DATE_FORMAT = re.compile(
     r"^(?:DATE|DATETIME|TIME|E8601|YYMMDD|MMDDYY|DDMMYY|IS8601|MONYY|YYMON)", re.IGNORECASE
 )
 _RESULT = re.compile(
-    r"^(?:[A-Z]{2}(?:ORRES|STRESC|STRESN)|AVAL|AVALC|BASE|CHG|PCHG|\w*RESULT|\w*VALUE)$", re.IGNORECASE
+    r"^(?:[A-Z]{2}(?:ORRES|STRESC|STRESN)|AVAL|AVALC|BASE|CHG|PCHG|\w*ORRES|\w*RESULT|\w*VALUE|\w*READING|\w*MEASURE\w*|\w*FINDING)$", re.IGNORECASE
 )
 _FREE_TEXT = re.compile(
-    r"^(?:[A-Z]{2}(?:TERM|MODIFY|COVAL)|COVAL\d*|COMMENT\w*|\w*CMT|\w*COM|\w*SP|\w*SPECIFY|\w*OTH|\w*OTHER)$",
+    r"^(?:[A-Z]{2}(?:TERM|MODIFY|COVAL)|COVAL\d*|COMMENT\w*|\w*CMT|\w*COM|\w*SP|\w*SPECIFY|\w*OTH|\w*OTHER|\w*NOTE\w*|\w*REMARK\w*|\w*TEXT)$",
     re.IGNORECASE,
 )
 _CODED_NUMERIC = re.compile(
     r"^(?:VISITNUM|[A-Z]{2}TPTNUM|AVISITN|PARAMN|TRTPN|TRTAN|SEXN|RACEN|ETHNICN|ARMN)$", re.IGNORECASE
 )
-_SITE_COLUMN = re.compile(r"^(?:SITE\w*|CENT(?:RE|ER)\w*|INVID)$", re.IGNORECASE)
-# a digit run of 3+ in a value without spaces: S001, 001-002, ABC-01-0003, 1001
-_CODE_SHAPE = r"^\S*\d{3}\S*$"
+# preferred order: a real site/centre column before investigator id
+_SITE_COLUMNS = (
+    re.compile(r"^SITE(?:ID|NO|NUM)?$", re.IGNORECASE),
+    re.compile(r"^(?:SITE\w*|CENT(?:RE|ER)\w*)$", re.IGNORECASE),
+    re.compile(r"^INVID$", re.IGNORECASE),
+)
+# a digit run of 2+ in a value without spaces: S01, 1001, 001-002, ABC-01-0003
+_CODE_SHAPE = r"^\S*\d{2}\S*$"
+_DECIMAL = r"^\s*[-+]?\d+\.\d+\s*$"
+_DECIMAL_SHARE = 0.7
 _ID_LIKE_SHARE = 0.8
 _ONE_PER_ROW = 0.9
 _ONE_PER_ROW_MIN_N = 10
@@ -92,10 +99,23 @@ def ids_look_like_codes(values: Iterable[Any]) -> bool:
 
 
 def find_site_column(names: Sequence[str]) -> Optional[str]:
-    for name in names:
-        if _SITE_COLUMN.match(str(name).strip()):
-            return name
+    for pattern in _SITE_COLUMNS:
+        for name in names:
+            if pattern.match(str(name).strip()):
+                return name
     return None
+
+
+def terms_look_like_results(values: Iterable[Any]) -> bool:
+    """True when most (>=70%) distinct values are decimal numbers, e.g. 36.5."""
+    series = pd.Series(list(set(str(v).strip() for v in values)), dtype=object)
+    return len(series) > 0 and bool(series.str.match(_DECIMAL).mean() >= _DECIMAL_SHARE)
+
+
+def _holds_temporal_values(series: pd.Series, values: pd.Series) -> bool:
+    if pd.api.types.is_datetime64_any_dtype(series) or pd.api.types.is_timedelta64_dtype(series):
+        return True
+    return any(isinstance(v, (datetime.date, datetime.time)) for v in values.head(50))
 
 
 def non_missing(series: pd.Series) -> pd.Series:
@@ -119,11 +139,17 @@ def term_sort_key(term: str) -> Tuple[int, float, str]:
         return (1, 0.0, term)
 
 
-def _country_identifies_site(series: pd.Series, site_series: pd.Series) -> bool:
-    pairs = pd.DataFrame({"country": series, "site": site_series}).dropna()
-    if pairs.empty:
-        return False
-    return bool((pairs.groupby("country")["site"].nunique() < 2).any())
+def _blank_to_na(series: pd.Series) -> pd.Series:
+    return series.where(series.astype(str).str.strip() != "")
+
+
+def _country_identifies_site(series: pd.Series, site_series: Optional[pd.Series]) -> bool:
+    """True unless every country maps to 2+ distinct real (non-blank) sites."""
+    if site_series is None:
+        return True
+    pairs = pd.DataFrame({"country": _blank_to_na(series), "site": _blank_to_na(site_series)})
+    pairs = pairs[pairs["country"].notna()]
+    return pairs.empty or bool((pairs.groupby("country")["site"].nunique() < 2).any())
 
 
 def _is_coded_numeric(name: str, allowed: bool, has_value_labels: bool, all_names: Optional[Iterable[str]]) -> bool:
@@ -157,7 +183,9 @@ def classify(
     # date shape first so ISO dates are reported as dates, not as id-like codes
     if is_numeric and sas_format and _DATE_FORMAT.match(sas_format.strip()):
         return "date_time"
-    if has_values and not allowed:
+    if _holds_temporal_values(series, values):
+        return "date_time"
+    if has_values:
         if _date_analyzer.analyze_date_series(distinct.head(_MAX_DATE_PROBES)).get("is_date", False):
             return "date_time"
 
@@ -168,12 +196,15 @@ def classify(
         if not allowed and ids_look_like_codes(distinct):
             return "id_like_values"
 
-    if name.upper() == "COUNTRY" and site_series is not None and _country_identifies_site(series, site_series):
+    if has_values and not allowed and terms_look_like_results(distinct):
+        return "result"
+
+    if name.upper() == "COUNTRY" and _country_identifies_site(series, site_series):
         return "quasi_identifier_country"
 
     if has_values and not allowed:
         words = distinct.str.split().str.len()
-        if distinct.str.len().median() > 40 or (words >= 5).mean() > 0.5:
+        if distinct.str.len().median() > 40 or (words >= 8).mean() > 0.5:
             return "free_text"
 
     if is_numeric and not _is_coded_numeric(name, allowed, has_value_labels, all_names):
@@ -198,7 +229,7 @@ def code_list_fields(
         return {"code_list_excluded": reason}
     counts = values.value_counts()
     # small epsilon keeps "at or below" true for float products like 0.05 * 600
-    if len(counts) > MAX_TERMS or len(counts) > max(threshold * n, MIN_TERMS) + 1e-9:
+    if len(counts) > max(threshold * n, MIN_TERMS) + 1e-9:
         return {"code_list_excluded": "above_threshold"}
     items = sorted(((term_text(k), int(v)) for k, v in counts.items()), key=lambda kv: term_sort_key(kv[0]))
     return {

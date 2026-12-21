@@ -92,7 +92,8 @@ class SasSchemaAnalyzer:
 
             site_name = find_site_column(list(df.columns))
             site_series = df[site_name] if site_name is not None else None
-            formats = getattr(meta, "formats", None) or {}
+            # pyreadstat exposes SAS formats (DATE9., TIME8., ...) here
+            formats = getattr(meta, "original_variable_types", None) or {}
             value_labels = getattr(meta, "variable_value_labels", None) or {}
 
             for col_name in df.columns:

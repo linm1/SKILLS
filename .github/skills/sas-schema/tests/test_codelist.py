@@ -88,7 +88,7 @@ def _analyze(df, tmp_path, monkeypatch, threshold=0.05):
         file_label=None,
         column_types={c: ("string" if df[c].dtype == object else "double") for c in df.columns},
         readstat_variable_types={},
-        formats={"ASSESSED": "DATE9."},
+        original_variable_types={"ASSESSED": "DATE9."},
         variable_value_labels={},
     )
     monkeypatch.setattr(schema_analyzer, "_read_sas7bdat_with_fallback", lambda path: (df, meta, None))
@@ -154,7 +154,8 @@ def test_country_kept_when_every_country_has_two_sites(tmp_path, monkeypatch):
     df["COUNTRY"] = ["CAN" if s % 2 else "USA" for s in range(ROWS)]
     df["SITEID"] = [SITES[(i % 100) % 8] for i in range(ROWS)]
     assert "code_list" in _cols(_analyze(df, tmp_path, monkeypatch))["COUNTRY"]
-    assert "code_list" in _cols(_analyze(df.drop(columns=["SITEID", "CENTRE", "INVNAM"]), tmp_path, monkeypatch))["COUNTRY"]
+    no_site = _cols(_analyze(df.drop(columns=["SITEID", "CENTRE", "INVNAM"]), tmp_path, monkeypatch))["COUNTRY"]
+    assert no_site["code_list_excluded"] == "quasi_identifier_country"
 
 
 def test_dm_with_twelve_rows_still_gets_code_lists(tmp_path, monkeypatch):
@@ -280,3 +281,76 @@ def test_cli_threshold_default_and_validation():
     for bad in ("1.5", "-0.1", "nan", "abc"):
         with pytest.raises(SystemExit):
             parser.parse_args(["analyze", "x.sas7bdat", "--threshold", bad])
+
+
+# --- review round 1 regressions (synthetic values only) ---
+
+
+def _review_frame() -> pd.DataFrame:
+    import datetime as dt
+
+    rows = range(400)
+    return pd.DataFrame(
+        {
+            "SITEID": ["S1", "S2", "S3", "S4"] * 100,
+            "ID_SUBJ": ["S%02d" % (1 + i % 8) for i in rows],
+            "SCREENNUM": ["%02d" % (1 + i % 8) for i in rows],
+            "RANDOMNUM": ["R%02d" % (1 + i % 8) for i in rows],
+            "VISIT": ["2024-0%d-15" % (1 + i % 4) for i in rows],
+            "COLLECTED": [dt.time(8 + i % 4, 30) for i in rows],
+            "TEMPREADING": [["36.5", "37.0", "36.8", "37.2"][i % 4] for i in rows],
+            "AENOTE": [["seen by nurse", "patient felt better"][i % 2] for i in rows],
+            "VISIT_NAME": [["Week 2 Day 1 Follow-up Call", "Week 4 Day 1 Follow-up Call"][i % 2] for i in rows],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "name, reason",
+    [
+        ("ID_SUBJ", "identifier"),
+        ("SCREENNUM", "identifier"),
+        ("RANDOMNUM", "identifier"),
+        ("VISIT", "date_time"),
+        ("COLLECTED", "date_time"),
+        ("TEMPREADING", "result"),
+        ("AENOTE", "free_text"),
+    ],
+)
+def test_review_leaks_are_closed(tmp_path, monkeypatch, name, reason):
+    res = _analyze(_review_frame(), tmp_path, monkeypatch)
+    col = _cols(res)[name]
+    assert "code_list" not in col
+    assert col["code_list_excluded"] == reason
+    assert "code_list_terms" not in _cols(to_schema_only(res))[name]
+
+
+def test_country_needs_two_real_sites_per_country(tmp_path, monkeypatch):
+    df = _small_frame()
+    df["SITEID"] = ["S1", None] * 20  # USA has one real site plus blanks
+    df["COUNTRY"] = ["USA"] * 40
+    assert _cols(_analyze(df, tmp_path, monkeypatch))["COUNTRY"]["code_list_excluded"] == "quasi_identifier_country"
+
+
+def test_raw_visit_labels_with_many_words_are_kept(tmp_path, monkeypatch):
+    assert "code_list" in _cols(_analyze(_review_frame(), tmp_path, monkeypatch))["VISIT_NAME"]
+
+
+def test_no_term_cap_beyond_threshold(tmp_path, monkeypatch):
+    df = pd.DataFrame()
+    df["LBTESTCD"] = ["TC" + chr(65 + i % 25) + chr(65 + (i % 250) // 25) for i in range(6000)]  # 250 terms
+    assert len(_cols(_analyze(df, tmp_path, monkeypatch))["LBTESTCD"]["code_list"]) == 250
+
+
+def test_schema_only_keeps_three_digit_visitnum_codes():
+    res = {"columns": [{"name": "VISITNUM", "code_list": {"101": 5, "102": 5, "103": 5}},
+                       {"name": "FOO", "code_list": {"101": 5, "102": 5}}]}
+    cols = _cols(to_schema_only(res))
+    assert cols["VISITNUM"]["code_list_terms"] == ["101", "102", "103"]
+    assert "code_list_terms" not in cols["FOO"]
+
+
+def test_schema_only_drops_terms_for_date_columns():
+    res = {"columns": [{"name": "VISIT", "code_list": {"2024-01-15": 3},
+                        "date_format_analysis": {"is_date": True, "formats": []}}]}
+    assert "code_list_terms" not in _cols(to_schema_only(res))["VISIT"]
