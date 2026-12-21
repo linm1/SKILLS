@@ -47,3 +47,18 @@ jobs:
           python-version: '3.8'
       - run: PYTHON=$(which python) bash setup.sh
       - run: ./.venv/bin/python -c "import pyreadstat, pandas, numpy; print('venv deps OK')"
+
+  req-to-spec:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.8'
+      - run: python -m unittest discover -s .github/skills/req-to-spec/scripts -p "test_*.py"
+      - name: Validate example specs
+        run: |
+          for f in .github/skills/req-to-spec/examples/*.md; do
+            [ -e "$f" ] || continue
+            python .github/skills/req-to-spec/scripts/check_spec.py "$f"
+          done
