@@ -10,61 +10,42 @@ fn boxed() -> Sandbox {
     sandbox
 }
 
-fn baseline(name: &str) -> Value {
-    let file = bundle().parent().unwrap().join("baseline").join(name);
-    serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+fn fixture(name: &str) -> std::path::PathBuf {
+    bundle()
+        .join("rust")
+        .join("tests")
+        .join("fixtures")
+        .join(name)
 }
 
-/// The baseline plus the new role, which casts like the planner.
+fn fixture_json(name: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(fixture(name)).unwrap()).unwrap()
+}
+
+/// The cast that roles.example.yaml stands for.
 fn assert_todays_cast(out: &Value) {
-    let mut expected = baseline("resolve-live.json");
-    expected["roles"]["second_reviewer"] = expected["roles"]["planner"].clone();
+    let expected = fixture_json("resolve.json");
     assert_eq!(out["roles"], expected["roles"]);
     assert_eq!(out["scenes"], expected["scenes"]);
     assert_eq!(out["errors"], json!([]));
     assert_eq!(out["warnings"], json!([]));
 }
 
-fn baseline_caches(sandbox: &Sandbox) {
-    let caps = baseline("capabilities.json");
-    for p in caps["providers"].as_array().unwrap() {
-        let id = text(&p["providerInstanceId"]);
-        let models: Vec<Value> = p["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| {
-                let descriptors: Vec<Value> = m["options"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|o| {
-                        let values: Vec<Value> = o["values"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|v| json!({"id": v}))
-                            .collect();
-                        let kind = if o["values"].is_array() {
-                            "select"
-                        } else {
-                            "boolean"
-                        };
-                        json!({"id": o["id"], "type": kind, "options": values})
-                    })
-                    .collect();
-                json!({"slug": m["id"], "capabilities": {"optionDescriptors": descriptors}})
-            })
-            .collect();
-        let cache = json!({"instanceId": id, "enabled": true, "status": "ready", "models": models});
-        sandbox.write(&format!("home/.t3/caches/{id}.json"), &cache.to_string());
+/// The CI smoke test reads the fixtures, so they must stay the providers these tests use.
+#[test]
+fn the_fixtures_are_the_standard_providers() {
+    let sandbox = boxed();
+    assert_eq!(fixture_json("capabilities.json"), capabilities());
+    for (id, ..) in standard() {
+        let written = std::fs::read_to_string(sandbox.path(&format!("home/.t3/caches/{id}.json")));
+        let written: Value = serde_json::from_str(&written.unwrap()).unwrap();
+        assert_eq!(fixture_json(&format!("caches/{id}.json")), written, "{id}");
     }
 }
 
 #[test]
 fn the_shipped_example_is_todays_cast_with_no_warning() {
-    let sandbox = Sandbox::new();
-    baseline_caches(&sandbox);
+    let sandbox = boxed();
     let example = std::fs::read_to_string(bundle().join("roles.example.yaml")).unwrap();
     let (_, out) = sandbox.roles(&example);
     assert_todays_cast(&out);
@@ -72,22 +53,37 @@ fn the_shipped_example_is_todays_cast_with_no_warning() {
 
 #[test]
 fn without_roles_yaml_the_cast_equals_the_baseline() {
-    let sandbox = Sandbox::new();
-    baseline_caches(&sandbox);
+    let sandbox = boxed();
     assert_todays_cast(&sandbox.run(&["resolve"]).json());
 
-    let caps = bundle()
-        .parent()
-        .unwrap()
-        .join("baseline")
-        .join("capabilities.json");
+    let caps = fixture("capabilities.json");
     let out = sandbox
         .run(&["resolve", "--capabilities", caps.to_str().unwrap()])
         .json();
-    let mut expected = baseline("resolve-caps.json");
-    expected["roles"]["second_reviewer"] = expected["roles"]["planner"].clone();
-    assert_eq!(out["roles"], expected["roles"]);
-    assert_eq!(out["scenes"], expected["scenes"]);
+    assert_todays_cast(&out);
+}
+
+#[test]
+fn the_home_is_userprofile_on_windows_and_home_elsewhere() {
+    let sandbox = boxed();
+    for (folder, effort) in [("profile", "low"), ("posix", "max")] {
+        sandbox.write(
+            &format!("{folder}/.config/agent-cast/roles.yaml"),
+            &format!("worker: {{ effort: {effort} }}\n"),
+        );
+    }
+    let out = output(
+        sandbox
+            .command(&sandbox.exe())
+            .arg("resolve")
+            .env("USERPROFILE", sandbox.path("profile"))
+            .env("HOME", sandbox.path("posix")),
+    );
+    let wanted = if cfg!(windows) { "low" } else { "max" };
+    assert_eq!(
+        out.json()["roles"]["worker"]["options"],
+        json!({ "effort": wanted })
+    );
 }
 
 #[test]

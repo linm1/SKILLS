@@ -62,7 +62,8 @@ fn scalar(raw: &str) -> Option<&str> {
     let first = raw.chars().next()?;
     if first == '"' || first == '\'' {
         let inner = raw.strip_prefix(first)?.strip_suffix(first)?;
-        let plain = !inner.contains(first) && !(first == '"' && inner.contains('\\'));
+        let escaped = first == '"' && inner.contains('\\');
+        let plain = !inner.contains(first) && !escaped;
         return (plain && !inner.is_empty()).then_some(inner);
     }
     let bad = "-?:,[]{}#&*!|>%@`".contains(first)

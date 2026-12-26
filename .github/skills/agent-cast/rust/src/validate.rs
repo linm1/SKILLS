@@ -7,6 +7,7 @@ use crate::{catalog, install, resolve, role, warnings, workflows, Paths};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const SCENES: [&str; 7] = ["plan", "check", "work", "review", "ask", "scout", "options"];
@@ -113,7 +114,9 @@ fn bundle(root: &Path, casting: &Casting, report: &mut Report) {
             continue;
         }
         let content = String::from_utf8_lossy(&bytes);
-        if let Some(found) = content.chars().find(|c| cjk(*c)) {
+        // The licence's copyright line has the original author's Chinese name, which MIT keeps.
+        let notice = relative == "upstream/LICENSE";
+        if let Some(found) = content.chars().find(|c| !notice && cjk(*c)) {
             report
                 .errors
                 .push(format!("CJK character found in {relative}: \"{found}\""));
@@ -310,11 +313,28 @@ fn workflow_files(casting: &Casting, main: &Path, report: &mut Report) {
     ];
     let (words, families) = (family_words(casting), families(casting));
     for (file, name, wanted) in files {
-        let Ok(source) = fs::read_to_string(&file) else {
-            report
-                .errors
-                .push(format!("Missing workflow file: {}", file.display()));
-            continue;
+        let source = match fs::read_to_string(&file) {
+            Ok(source) => source,
+            // Only plan-build-review.ts ships with the skill.
+            Err(e) if e.kind() == ErrorKind::NotFound && name != "plan-build-review" => {
+                report.warnings.push(format!(
+                    "Optional workflow file not installed: {}",
+                    file.display()
+                ));
+                continue;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                report
+                    .errors
+                    .push(format!("Missing workflow file: {}", file.display()));
+                continue;
+            }
+            Err(e) => {
+                report
+                    .errors
+                    .push(format!("cannot read workflow file {}: {e}", file.display()));
+                continue;
+            }
         };
         report.workflows += 1;
         for problem in workflows::forbidden(&source) {

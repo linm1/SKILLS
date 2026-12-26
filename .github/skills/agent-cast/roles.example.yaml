@@ -1,12 +1,13 @@
 # Which AI model does each job. Your copy is ~/.config/agent-cast/roles.yaml.
-# Edit, save, done. The agent-cast exe never needs changing.
+# Edit, save, done. The agent-cast program never needs changing.
 #
 # provider: the name you know it by.
 # model:    a name without a version number takes the newest version.
 #           A <full model name> stays fixed on that one.
 # effort:   one of the model's levels, or default for the model's own.
 # Delete a line to use the skill's default.
-# To see the choices, run bin\agent-cast.exe models, or ask the agent.
+# To see the choices, run bin\agent-cast.exe models (Linux, macOS: bin/agent-cast models),
+# or ask the agent.
 #
 # lead sets the lead for plan-build-review runs and for new lead threads you ask for.
 # It cannot change the turn that is already running.

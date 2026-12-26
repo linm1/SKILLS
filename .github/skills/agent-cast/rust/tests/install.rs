@@ -4,6 +4,9 @@ use common::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const WORKFLOW: &str = "// the skill's workflow\n";
+const INSTALLED: &str = ".t3/workflows/plan-build-review.ts";
+
 /// A sandbox whose home has a space and & in its path.
 struct Home {
     sandbox: Sandbox,
@@ -18,6 +21,7 @@ impl Home {
         sandbox.write("agent-cast/SKILL.md", "version 1");
         sandbox.write("agent-cast/rust/Cargo.toml", "kept");
         sandbox.write("agent-cast/rust/target/junk.bin", "left out");
+        sandbox.write("agent-cast/workflows/plan-build-review.ts", WORKFLOW);
         fs::copy(
             bundle().join("roles.example.yaml"),
             sandbox.root().join("roles.example.yaml"),
@@ -32,7 +36,8 @@ impl Home {
                 .command(exe)
                 .arg("install")
                 .env("USERPROFILE", &self.home)
-                .env("HOME", &self.home),
+                .env("HOME", &self.home)
+                .env_remove("T3CODE_HOME"),
         )
     }
 
@@ -109,6 +114,75 @@ fn a_fresh_install_copies_links_and_creates_roles_yaml() {
     );
     assert!(
         out.stderr.contains("no SKILL.md for skill \"pr\""),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn the_workflow_is_created_once_and_a_same_copy_is_silent() {
+    let home = Home::new();
+    let out = home.install();
+    assert_eq!(home.read(INSTALLED), WORKFLOW);
+    assert!(
+        out.stdout.contains("plan-build-review.ts"),
+        "{}",
+        out.stdout
+    );
+    let again = home.install();
+    assert_eq!(home.read(INSTALLED), WORKFLOW);
+    assert!(
+        !again.stdout.contains("plan-build-review.ts"),
+        "{}",
+        again.stdout
+    );
+}
+
+#[test]
+fn a_different_workflow_of_the_user_is_kept_and_named() {
+    let home = Home::new();
+    home.put(INSTALLED, "mine\r\n");
+    let out = home.install();
+    assert_eq!(home.read(INSTALLED), "mine\r\n");
+    let line = out
+        .stdout
+        .lines()
+        .find(|l| l.starts_with("kept") && l.contains("plan-build-review.ts"))
+        .unwrap_or_else(|| panic!("not said: {}", out.stdout));
+    let shipped = Path::new("agent-cast")
+        .join("workflows")
+        .join("plan-build-review.ts");
+    assert!(line.contains(shipped.to_str().unwrap()), "{line}");
+}
+
+#[test]
+fn the_workflow_goes_under_a_custom_t3code_home() {
+    let home = Home::new();
+    let t3 = home.sandbox.path("t3 elsewhere");
+    let out = output(
+        home.sandbox
+            .command(&home.sandbox.exe())
+            .arg("install")
+            .env("USERPROFILE", &home.home)
+            .env("HOME", &home.home)
+            .env("T3CODE_HOME", &t3),
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        fs::read_to_string(t3.join("workflows").join("plan-build-review.ts")).unwrap(),
+        WORKFLOW
+    );
+    assert!(!home.at(".t3").exists());
+}
+
+#[test]
+fn a_workflow_that_cannot_be_written_fails_the_install() {
+    let home = Home::new();
+    home.put(".t3/workflows", "a file where the folder belongs");
+    let out = home.run(&home.sandbox.exe());
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr.contains("plan-build-review.ts"),
         "{}",
         out.stderr
     );

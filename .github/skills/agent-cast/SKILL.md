@@ -1,6 +1,6 @@
 ---
 name: agent-cast
-description: Inside T3 Code (or via T3 MCP), orchestrate multi-subscription helpers (Claude Code, Codex, Antigravity) with deterministic model casting and mandatory skill attachment: Opus leads and decides, Neon advises on planning/options, Codex Sol fact-checks and reviews, Haiku + Helium scout in parallel, and Sonnet builds in an isolated worktree. Use when drafting independent plans, fact-checking claims or plans, scouting across web/codebase sources, asking for architectural options, handing off worktree builds, or reviewing uncommitted changes.
+description: "Inside T3 Code (or via T3 MCP), orchestrate multi-subscription helpers (Claude Code, Codex, Antigravity) with deterministic model casting and mandatory skill attachment: Opus leads and decides, Neon advises on planning/options, Codex Sol fact-checks and reviews, Haiku + Helium scout in parallel, and Sonnet builds in an isolated worktree. Use when drafting independent plans, fact-checking claims or plans, scouting across web/codebase sources, asking for architectural options, handing off worktree builds, or reviewing uncommitted changes."
 ---
 
 # agent-cast (T3 Code native)
@@ -40,13 +40,16 @@ Never start `claude`, `codex`, `agy` or any other agent CLI from the shell. Neve
    | `scout` | Parallel web & codebase recon | `research` | read | `shared` | none | `parallel-dual-subscription` | `scout_claude` + `scout_antigravity` |
    | `options` | Structured options memo for Opus | `design` | read | `shared` | none | `cross-provider` | `options` |
 
-2. Call `orchestrator_capabilities` once in this thread. Your own provider is `inheritedProviderInstanceId`. If targeting another machine, call `t3_environment_links` (Linked Environments graduated in v0.1.16) to verify the `environmentId` is online. Then let the exe name the model for every scene:
+2. Call `orchestrator_capabilities` once in this thread. Your own provider is `inheritedProviderInstanceId`. If targeting another machine, call `t3_environment_links` (Linked Environments graduated in v0.1.16) to verify the `environmentId` is online. Then let the program name the model for every scene.
+
+   The program is `bin\agent-cast.exe` on Windows and `bin/agent-cast` on Linux and macOS; `agent-cast <command>` below means it. If it is missing, run the install script in this folder, which builds it with cargo: `sh <this folder>/install.sh`, or on Windows `powershell -ExecutionPolicy Bypass -File <this folder>\install.ps1`.
 
    ```text
-   <this folder>\bin\agent-cast.exe resolve --lead <inheritedProviderInstanceId>/<inheritedModel>
+   Windows:       <this folder>\bin\agent-cast.exe resolve --lead <inheritedProviderInstanceId>/<inheritedModel>
+   Linux, macOS:  <this folder>/bin/agent-cast resolve --lead <inheritedProviderInstanceId>/<inheritedModel>
    ```
 
-   It needs nothing installed. It reads T3's model list, `roles.yaml`, `defaults.md` and the skill's defaults and prints JSON:
+   The built program needs nothing else installed. It reads T3's model list, `roles.yaml`, `defaults.md` and the skill's defaults and prints JSON:
    - `scenes.<scene>`: the target to dispatch (`providerInstanceId`, `model`, `options`). `scout` has two. `roles` holds the roles without a scene, such as `astra_deep`.
    - `errors`: `ok` is false. Show the text to the user as it is: it names the line or role and the valid choices. A mistake in the file itself leaves `roles` and `scenes` empty: dispatch nothing until it is fixed. A provider, model or effort that T3 does not offer puts an `error` on that role's targets only: the others still run. Never use another model or provider instead.
    - An error that says T3's list could not be read: save the `orchestrator_capabilities` answer as a JSON file and run `resolve` again with `--capabilities <file>`.
@@ -58,7 +61,7 @@ Never start `claude`, `codex`, `agy` or any other agent CLI from the shell. Neve
 
    Always dispatch with the resolved id. An alias such as `sonnet` in a native subagent tool can still start an older model.
 
-   Without the exe (macOS, Linux, claude.ai) resolve by hand. A name with a version number is exact. A name without one is a family:
+   Only when no program can be had (for example claude.ai), resolve by hand. A name with a version number is exact. A name without one is a family:
    - A family matches a listed id when the id, minus a trailing date and its version numbers, equals the family exactly. A sub-brand or extra word (`-mini`, `-preview`, a second name) is another family. An id without a version still matches.
    - The newest wins: compare version numbers one by one (`5-10` > `5-9` > `5`, a missing number is lowest). On a tie the undated id wins, then the newer date, then the first listed.
 3. Pick the helper(s).
@@ -144,7 +147,7 @@ Fallback (`t3_thread_launch` outside a T3 orchestrator thread):
 }
 ```
 
-Copy `options` from step 2 as it is; the exe already used the option name that the model has. When the target has no `options`, pass `"options": {}`: if you leave the field out, the helper takes over the effort of your own thread.
+Copy `options` from step 2 as it is; the program already used the option name that the model has. When the target has no `options`, pass `"options": {}`: if you leave the field out, the helper takes over the effort of your own thread.
 
 Leave out `runtimeMode` unless the user asks for a supervised child: T3 Code says narrow modes "pause for human approval, not read-only". Leave out `interactionMode` too. Only if the user asks for strict read-only and the helper is `claudeAgent`, pass `interactionMode: "plan"`: T3 Code maps it to Claude's own plan permission mode. For `codex` and `antigravity`, plan mode changes the reply style but does not block writes, so do not use it. Keep `mode: "async"`; `"wait"` holds at most 45 seconds and a timeout does not stop the child. `task` holds at most 120,000 characters.
 
@@ -164,8 +167,11 @@ These hold for every scene, built-in or custom.
 - **G3. Blind plan.** In the `plan` scene, the task never contains your draft, your preferred option or hints about it. Write your own draft first, in this thread, before you call `delegate_task`. Read the helper's answer only after your draft is complete. Never use `t3_thread_transfer(action: "fork")` for `plan`.
 - **G4. Clean worktree on work.** The `work` scene always uses `isolation: "worktree"`. T3 Code makes a new checkout from your current commit, without your uncommitted edits. If the task depends on uncommitted edits, tell the user and ask whether to commit them first. After the child finishes, its worktree must have no new commits (see `scenes/work.md`).
 - **G5. Read-only check on read scenes.** Read scenes (`plan`, `check`, `review`, `ask`, `scout`, `options`) use `isolation: "shared"`. Before the call, take a fingerprint and keep the output. Do not edit the checkout until every read child of this call finishes. After the child finishes, take it again.
-  - macOS, Linux: `sh <this folder>/scripts/ro-fingerprint.sh <checkout>`
   - Windows: `<this folder>\bin\agent-cast.exe fingerprint <checkout>`
+  - Linux, macOS: `<this folder>/bin/agent-cast fingerprint <checkout>`
+  - Without the program (Linux, macOS): `sh <this folder>/scripts/ro-fingerprint.sh <checkout>`
+
+  The program and the script print different hashes: use the same one before and after.
 
   If the two values differ, run `git status --porcelain -uall` and `git log -1`, show the user what changed, and say that the guardrail tripped. Do not use the answer until the user decides.
 - **G6. Two rounds at most on check and review.** Round 1 is the first call. Round 2 is one new `delegate_task` call with the scene's round-2 text, the original brief, the round-1 findings and your disposition of each finding. Never use `t3_thread_send` for round 2. Never start round 3, even if the user asks. Say that the scene's limit is reached and offer a fresh round 1 on a new scope instead.
@@ -182,16 +188,16 @@ reviewer: { provider: <provider>, model: <family or full model name>, effort: hi
 - `model`: a name without a version number takes the newest version; a full model name stays fixed.
 - `effort`: a value the model offers, or `default` for the model's own.
 
-The next dispatch uses it. The exe never changes for this: new, renamed or retired models and new providers come from T3's own list. If a model is retired, the error names the line to edit and lists what is there now. If T3's list itself cannot be read, a full model name still works, with a warning that nothing was checked.
+The next dispatch uses it. The program never changes for this: new, renamed or retired models and new providers come from T3's own list. If a model is retired, the error names the line to edit and lists what is there now. If T3's list itself cannot be read, a full model name still works, with a warning that nothing was checked.
 
-- "From now on, use Gemini for reviews": edit that role's line for the user, run `agent-cast.exe resolve`, and tell them the result. `agent-cast.exe models` shows what they can choose.
-- No file yet: `agent-cast.exe install` creates it with today's cast. It never overwrites an existing one. Without the file, the defaults apply.
+- "From now on, use Gemini for reviews": edit that role's line for the user, run `agent-cast resolve`, and tell them the result. `agent-cast models` shows what they can choose.
+- No file yet: `agent-cast install` creates it with today's cast. It never overwrites an existing one. Without the file, the defaults apply.
 - "Reset the cast": ask first, then replace the file with `roles.example.yaml`. A one-time choice ("this time, ask Claude") changes nothing in the file.
 - `options` also drives the `ask` scene.
 
 **What `lead` controls.** It sets the lead threads that `plan-build-review` starts, and the model for a new lead thread the user asks you to start. It does not change the thread you are in. T3 can switch a thread between turns (`t3_thread_configure`), but the new model may not see the whole earlier conversation, so do that only when the user asks for it.
 
-**Older file, still valid:** `~/.config/agent-cast/defaults.md`, one line per scene. `review: codex/<exact model id>` pins that scene and beats `roles.yaml`; it never falls back, and a pin that puts a `cross-provider` scene on the lead's provider needs the user's agreement first (G1). A line with only provider ids (`review: antigravity codex claudeAgent`) is an order you follow yourself when the scene has no pin and `roles.yaml` does not set the role; the exe ignores it. Write new settings to `roles.yaml`.
+**Older file, still valid:** `~/.config/agent-cast/defaults.md`, one line per scene. `review: codex/<exact model id>` pins that scene and beats `roles.yaml`; it never falls back, and a pin that puts a `cross-provider` scene on the lead's provider needs the user's agreement first (G1). A line with only provider ids (`review: antigravity codex claudeAgent`) is an order you follow yourself when the scene has no pin and `roles.yaml` does not set the role; the program ignores it. Write new settings to `roles.yaml`.
 
 ## Talking to the user
 
@@ -204,3 +210,4 @@ Describe what you are doing in plain words. Do not recite tool names or the scen
 - Custom scenes and routing defaults: [references/extend.md](references/extend.md)
 - Parity with the upstream skill & T3 platform ceilings: [references/parity.md](references/parity.md)
 - Verification checklist: [references/verify.md](references/verify.md)
+- Helper skills (where to get them, for a skill that is missing): [references/helper-skills.md](references/helper-skills.md)

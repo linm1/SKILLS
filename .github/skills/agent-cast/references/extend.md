@@ -4,7 +4,7 @@
 
 Helpers are T3 Code provider instances, not CLIs. Add, sign in or remove a provider in T3 Code under **Settings -> Providers** (or directly from the model picker in v0.1.16). `orchestrator_capabilities` shows each instance id, its models and its options. Any instance with `canRunChildTask: true` can be a helper, including ACP agents you add to T3 Code.
 
-The user's own cast is `~/.config/agent-cast/roles.yaml` (see "Changing the cast" in `SKILL.md`). The default cast is [roles.example.yaml](../roles.example.yaml); provider facts and skill attachment rules live in [casting.json](../casting.json), which names no model. Keep [casting.json](../casting.json), `scenes/*.md`, `~/.t3/workflows/plan-build-review.ts` (`SKILL_ROUTING_V5`), `~/.t3/workflows/harness-audit.ts`, and `~/.t3/workflows/cast-drift-watch.ts` synchronized and run `bin/agent-cast.exe validate` after any edit.
+The user's own cast is `~/.config/agent-cast/roles.yaml` (see "Changing the cast" in `SKILL.md`). The default cast is [roles.example.yaml](../roles.example.yaml); provider facts and skill attachment rules live in [casting.json](../casting.json), which names no model. Keep [casting.json](../casting.json), `scenes/*.md`, `~/.t3/workflows/plan-build-review.ts` (`SKILL_ROUTING_V5`), `~/.t3/workflows/harness-audit.ts`, and `~/.t3/workflows/cast-drift-watch.ts` synchronized and run `validate` after any edit: `bin\agent-cast.exe validate` on Windows, `bin/agent-cast validate` on Linux and macOS. `harness-audit.ts` and `cast-drift-watch.ts` are optional and not part of this repo; `validate` checks them only when they are there.
 
 ### Codex Default (Astra) vs. Sol (`astra_deep`)
 
@@ -20,9 +20,14 @@ The exe knows no provider, model or option name. When something new appears, the
 - **New name for the effort setting:** the exe takes the model's first option whose id contains a word from `effortOptionHints`. Add the word there.
 - **Another independence rule:** edit `independence.differsFromLead` or `differsFromWorker`.
 
-### Rebuilding the exe
+### Rebuilding the program
 
-Only for a change in the program itself. In `rust/`: `cargo build --release`, then copy `target/release/agent-cast.exe` to `bin/`. The one direct dependency is `serde_json`.
+Only for a change in the program itself. The install scripts build only when the program is missing, so in the checkout you edited, delete `bin/`, then run:
+
+- Linux, macOS: `sh install.sh`
+- Windows: `powershell -ExecutionPolicy Bypass -File install.ps1`
+
+Each builds from `rust/` with cargo, copies the program to `bin/` and installs. The one direct dependency is `serde_json`.
 
 ## In-Place Switching (`t3_thread_configure`) and Linked Environments
 
@@ -76,7 +81,7 @@ Do not repeat the run policy (read only, no commits, no delegation). The lead ag
 - Every scene must specify `skills_core` (at least 1, typically 2 skills) so zero dispatches run unguided.
 - `skills_conditional` adds 0 to 2 task-relevant skills (cap total attached skills at 4 per dispatch).
 - Only attach skills that exist at `~/.agents/skills/<name>/SKILL.md` and do NOT carry `disable-model-invocation: true`.
-- Re-run `bin/agent-cast.exe install` (Windows) or `install.sh` whenever new skills are added to `casting.json` so Claude (`~/.claude/skills/`) and Antigravity (`~/.gemini/config/skills/`) have matching junctions/symlinks.
+- Run the install script again (`install.ps1` on Windows, `install.sh` on Linux and macOS) whenever new skills are added to `casting.json` so Claude (`~/.claude/skills/`) and Antigravity (`~/.gemini/config/skills/`) have matching junctions/symlinks.
 
 Three rules in the answer formats do the most work. Keep them in custom scenes:
 
@@ -88,4 +93,4 @@ Strong models often do this unasked. Weaker models without these rules split one
 
 ## Continuous integration & Drift Watch
 
-This skill is for on-demand help during local work. For durable multi-stage pipelines use `~/.t3/workflows/plan-build-review.ts` (v7), and for zero-token daily casting/symlink drift checks use `~/.t3/workflows/cast-drift-watch.ts` (v2: skips with 0 LLM tokens only when validation passes and `~/.config/agent-cast/capabilities.json` is fresh; prompts if drift occurs or capabilities are missing/stale).
+This skill is for on-demand help during local work. For durable multi-stage pipelines use `~/.t3/workflows/plan-build-review.ts` (v7), and for zero-token daily casting/symlink drift checks use `~/.t3/workflows/cast-drift-watch.ts` (optional, not part of this repo; v2: skips with 0 LLM tokens only when validation passes and `~/.config/agent-cast/capabilities.json` is fresh; prompts if drift occurs or capabilities are missing/stale).

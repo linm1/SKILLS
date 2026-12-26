@@ -58,18 +58,18 @@ fn clean() -> Sandbox {
             );
         }
     }
-    let workflows = bundle().parent().unwrap().join("workflows");
-    fs::create_dir_all(sandbox.path("home/.t3/workflows")).unwrap();
-    for file in [
-        "plan-build-review.ts",
-        "harness-audit.ts",
-        "cast-drift-watch.ts",
-    ] {
-        fs::copy(
-            workflows.join(file),
-            sandbox.path("home/.t3/workflows").join(file),
-        )
-        .unwrap();
+    let main = fs::read_to_string(bundle().join("workflows").join("plan-build-review.ts"));
+    sandbox.write("home/.t3/workflows/plan-build-review.ts", &main.unwrap());
+    // The other two are not part of this repo: stubs that pass the version checks.
+    for (name, versions) in [("harness-audit", 3..=5), ("cast-drift-watch", 1..=2)] {
+        let newest = *versions.end();
+        let stub: String = versions
+            .map(|v| {
+                let export = if v == newest { "export default " } else { "" };
+                format!("{export}workflow(\"{name}\", {{ version: {v}, run() {{}} }});\n")
+            })
+            .collect();
+        sandbox.write(&format!("home/.t3/workflows/{name}.ts"), &stub);
     }
     sandbox
 }
@@ -322,11 +322,46 @@ fn workflow_faults() {
         caught(&sandbox, needle);
     }
     let sandbox = clean();
-    fs::remove_file(sandbox.path("home/.t3/workflows/harness-audit.ts")).unwrap();
+    fs::remove_file(sandbox.path(main)).unwrap();
     caught(&sandbox, "Missing workflow file");
     let elsewhere = sandbox.path("gone.ts");
     let (_, r) = validate(&sandbox, &["--workflow", elsewhere.to_str().unwrap()]);
     assert_eq!(r["workflowsChecked"], 0);
+}
+
+#[test]
+fn the_two_workflows_not_in_this_repo_are_optional() {
+    let sandbox = clean();
+    for file in ["harness-audit.ts", "cast-drift-watch.ts"] {
+        fs::remove_file(sandbox.path("home/.t3/workflows").join(file)).unwrap();
+    }
+    let (code, r) = validate(&sandbox, &[]);
+    assert_eq!((code, &r["errors"]), (0, &json!([])), "{r}");
+    assert_eq!(r["workflowsChecked"], 1);
+    let warnings = joined(&r["warnings"]);
+    assert!(warnings.contains("harness-audit.ts"), "{r}");
+    assert!(warnings.contains("cast-drift-watch.ts"), "{r}");
+}
+
+#[test]
+fn an_optional_workflow_that_cannot_be_read_is_an_error() {
+    for file in ["harness-audit.ts", "cast-drift-watch.ts"] {
+        let sandbox = clean();
+        let path = sandbox.path("home/.t3/workflows").join(file);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        caught(&sandbox, "cannot read workflow file");
+    }
+}
+
+#[test]
+fn only_the_upstream_licence_may_hold_cjk() {
+    let sandbox = clean();
+    sandbox.write("agent-cast/upstream/LICENSE", "Copyright (c) \u{4e2d}\n");
+    let (code, r) = validate(&sandbox, &[]);
+    assert_eq!(code, 0, "{r}");
+    sandbox.write("agent-cast/upstream/NOTICE", "\u{4e2d}");
+    caught(&sandbox, "CJK character found in upstream/NOTICE");
 }
 
 #[test]

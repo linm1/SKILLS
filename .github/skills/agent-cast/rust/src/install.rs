@@ -173,23 +173,23 @@ fn link(dir: &Path, name: &str, target: &Path) -> Result<Option<String>, String>
 }
 
 /// Never touches a file that exists.
-fn create_roles(example: &Path, roles: &Path) -> io::Result<bool> {
-    let text = fs::read(example)?;
-    if let Some(folder) = roles.parent() {
+fn create_from(source: &Path, file: &Path) -> io::Result<bool> {
+    let text = fs::read(source)?;
+    if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
     match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(roles)
+        .open(file)
     {
-        Ok(mut file) => {
-            let written = file.write_all(&text);
-            drop(file);
+        Ok(mut new) => {
+            let written = new.write_all(&text);
+            drop(new);
             // A cut-off file would be kept as the user's own next time.
             written
                 .map(|()| true)
-                .map_err(|e| match fs::remove_file(roles) {
+                .map_err(|e| match fs::remove_file(file) {
                     Ok(()) => e,
                     Err(_) => io::Error::other(format!("{e}; delete this incomplete file")),
                 })
@@ -246,7 +246,24 @@ fn install(paths: &Paths) -> Result<(), String> {
         }
     }
 
-    match create_roles(&target.join("roles.example.yaml"), &roles) {
+    let shipped = target.join("workflows").join("plan-build-review.ts");
+    let workflow = paths.t3.join("workflows").join("plan-build-review.ts");
+    match create_from(&shipped, &workflow).and_then(|created| {
+        if created {
+            println!("created {}", workflow.display());
+        } else if fs::read(&workflow)? != fs::read(&shipped)? {
+            println!(
+                "kept your {}; the skill's version is {}",
+                workflow.display(),
+                shipped.display()
+            );
+        }
+        Ok(())
+    }) {
+        Ok(()) => {}
+        Err(e) => failed.push(format!("cannot install {}: {e}", workflow.display())),
+    }
+    match create_from(&target.join("roles.example.yaml"), &roles) {
         Ok(true) => println!("created {} (edit it to choose models)", roles.display()),
         Ok(false) => println!("kept your {}", roles.display()),
         Err(e) => failed.push(format!("cannot create {}: {e}", roles.display())),

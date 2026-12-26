@@ -39,8 +39,14 @@ impl Paths {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         };
-        let home = var("USERPROFILE")
-            .or_else(|| var("HOME"))
+        // Git Bash on Windows also sets HOME, so the system's own variable goes first.
+        let (first, second) = if cfg!(windows) {
+            ("USERPROFILE", "HOME")
+        } else {
+            ("HOME", "USERPROFILE")
+        };
+        let home = var(first)
+            .or_else(|| var(second))
             .ok_or("neither USERPROFILE nor HOME is set")?;
         let t3 = var("T3CODE_HOME").unwrap_or_else(|| home.join(".t3"));
         let exe = std::env::current_exe().map_err(|e| format!("cannot find the exe: {e}"))?;

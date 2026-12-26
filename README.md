@@ -12,10 +12,11 @@ Ready-to-use AI helper skills for VS Code Copilot Chat.
 - **req-to-spec** — Turn a plain-English requirement into a checked technical spec plus a copy-paste hand-off prompt for an AI coding agent. Rust, Python or TypeScript, clinical-aware. No setup needed (Python 3.8+ for the optional validator).
 - **code-mode** — Batch multi-step file reads, searches, parallel shell probes, clean web extraction, and PDF/XLSX slicing into one bounded Python call to keep raw payloads out of context. Works on Python 3.8+ stdlib with no setup needed.
 - **x-post-fetch** — Retrieve and search public X posts, follow threads, and verify sources for numeric claims. Python 3 only.
+- **agent-cast** — Inside T3 Code, hand planning, checking, building and review to other models. Needs its install script run once, see [agent-cast](#agent-cast).
 
 ## First-time setup
 
-Only needed for **sas-schema**. tabview-to-json works immediately with no setup.
+Needed for **sas-schema** (below) and **agent-cast** (see [agent-cast](#agent-cast)). tabview-to-json works immediately with no setup.
 
 1. Clone the repo:
    ```bash
@@ -47,6 +48,32 @@ Install one skill globally (example: finding-your-unknowns):
 ```bash
 npx skills@latest add linm1/SKILLS --skill finding-your-unknowns --global
 ```
+
+## agent-cast
+
+Install from a clone.
+
+Linux and macOS:
+
+```bash
+cd .github/skills/agent-cast
+sh install.sh
+```
+
+Windows:
+
+```powershell
+cd .github\skills\agent-cast
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+The script needs one of two things: [Rust](https://rustup.rs) to build the program (on Windows, Rust also needs the Visual Studio C++ Build Tools), or the ready package from the repo's CI run on main (x86_64 Linux and Windows only; macOS needs Rust). To use the package, open that run under the Actions tab (GitHub sign-in needed; artifacts expire) and download the artifact for your system. Unzip it, unpack the `.tar.gz` or `.zip` inside, and run the same script in the `agent-cast` folder. No Node or Python is needed.
+
+The script builds only when there is no program. After `git pull`, delete `bin/` in the agent-cast folder and run it again.
+
+`npx skills` copies files only: run the install script in the installed folder afterwards.
+
+agent-cast attaches helper skills that it does not ship. See [helper-skills.md](.github/skills/agent-cast/references/helper-skills.md).
 
 ## How to use (VS Code Copilot Chat)
 

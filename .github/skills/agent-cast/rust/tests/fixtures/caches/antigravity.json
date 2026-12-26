@@ -1,0 +1,152 @@
+{
+  "instanceId": "antigravity",
+  "displayName": "Antigravity",
+  "enabled": true,
+  "status": "ready",
+  "models": [
+    {
+      "slug": "gemini-4-neon",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "thought_level",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "gemini-4-carbon",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "thought_level",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "gemini-helium",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "thought_level",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "gemini-4-hydrogen",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "thought_level",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "gemini-pro-orchestrator-neon",
+      "capabilities": {
+        "optionDescriptors": []
+      }
+    },
+    {
+      "slug": "gemini-pro-orchestrator",
+      "capabilities": {
+        "optionDescriptors": []
+      }
+    },
+    {
+      "slug": "claude-opus-5-5",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "thought_level",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "claude-sonnet-5-5",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "thought_level",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

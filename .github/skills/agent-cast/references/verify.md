@@ -4,16 +4,16 @@ Run these in T3 Code (`v0.1.16+`) on a scratch Git repository with one commit. T
 
 ## 0. Bundle and Casting Integrity
 
-- [ ] macOS or Linux: `find -L ~/.agents/skills/agent-cast -type f -exec perl -CSD -ne 'print "$ARGV:$.\n" if /[\x{3000}-\x{303F}\x{3040}-\x{30FF}\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{AC00}-\x{D7AF}\x{F900}-\x{FAFF}\x{FF00}-\x{FFEF}]/; close ARGV if eof' {} +` prints nothing.
-- [ ] Windows: `Get-ChildItem -Recurse -File $HOME\.agents\skills\agent-cast | Select-String -Encoding UTF8 -Pattern '[\u3000-\u303F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]'` prints nothing.
+- [ ] macOS or Linux: `find -L ~/.agents/skills/agent-cast -type f ! -path '*/upstream/LICENSE' ! -path '*/bin/*' ! -path '*/rust/target/*' -exec perl -CSD -ne 'print "$ARGV:$.\n" if /[\x{3000}-\x{303F}\x{3040}-\x{30FF}\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{AC00}-\x{D7AF}\x{F900}-\x{FAFF}\x{FF00}-\x{FFEF}]/; close ARGV if eof' {} +` prints nothing (`upstream/LICENSE` keeps the original author's name).
+- [ ] Windows: `Get-ChildItem -Recurse -File $HOME\.agents\skills\agent-cast | Where-Object FullName -notmatch '\\(upstream\\LICENSE$|bin\\|rust\\target\\)' | Select-String -Encoding UTF8 -Pattern '[\u3000-\u303F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]'` prints nothing.
 - [ ] `find ~/.agents/skills/agent-cast -name '*.py' | wc -l` prints 0.
-- [ ] `bin\agent-cast.exe validate --capabilities <capabilities.json>` exits 0: every role resolves to a listed model (`resolved`), no model named outside `roles.yaml` and `roles.example.yaml`, 0 missing or unlinked skills, scenes and `casting.json` agree, and `plan-build-review.ts` (`v7`), `harness-audit.ts` (`v3`-`v5`) and `cast-drift-watch.ts` (`v1`-`v2`) are registered. It checks the workflow files as text and does not run them.
-- [ ] In `rust/`: `cargo test` passes. `bin\agent-cast.exe resolve` resolves every role to a model that T3 lists today, also with only `C:\Windows\System32` on the PATH.
+- [ ] `bin\agent-cast.exe validate --capabilities <capabilities.json>` (Linux, macOS: `bin/agent-cast ...`) exits 0: every role resolves to a listed model (`resolved`), no model named outside `roles.yaml` and `roles.example.yaml`, 0 missing or unlinked skills, scenes and `casting.json` agree, and `plan-build-review.ts` (`v7`) is registered. `harness-audit.ts` (`v3`-`v5`) and `cast-drift-watch.ts` (`v1`-`v2`) are optional, not part of this repo, and checked only when installed (a missing one is a warning). It checks the workflow files as text and does not run them.
+- [ ] In `rust/`: `cargo test` passes. `bin\agent-cast.exe resolve` (Linux, macOS: `bin/agent-cast resolve`) resolves every role to a model that T3 lists today, also with only `C:\Windows\System32` (Linux, macOS: `/usr/bin:/bin`) on the PATH.
 - [ ] A wrong word in `roles.yaml` gives an error with its line number and the valid choices; two roles that break an independence rule give a warning and are followed.
 
 ## 1. Install and Cross-Provider Skill Parity
 
-- [ ] macOS or Linux: `sh install.sh`. Windows: `bin\agent-cast.exe install`. An existing `roles.yaml` stays byte for byte the same.
+- [ ] macOS or Linux: `sh install.sh`. Windows: `powershell -ExecutionPolicy Bypass -File install.ps1`. An existing `roles.yaml` and an existing `~/.t3/workflows/plan-build-review.ts` stay byte for byte the same.
 - [ ] `~/.claude/skills/agent-cast` and `~/.gemini/config/skills/agent-cast` point to `~/.agents/skills/agent-cast`.
 - [ ] Every skill in `casting.json` (`skillsCore` + `skillsConditional`) exists at `~/.agents/skills/<name>/SKILL.md`, has no `disable-model-invocation: true`, and is linked under `~/.claude/skills/<name>` and `~/.gemini/config/skills/<name>`.
 - [ ] Run **Restart agent session** from the T3 command palette, or open a new thread.
@@ -21,7 +21,7 @@ Run these in T3 Code (`v0.1.16+`) on a scratch Git repository with one commit. T
 
 ## 2. Fingerprint Shim
 
-- [ ] Run `agent-cast.exe fingerprint <repo>` (or `ro-fingerprint.sh`) twice on a clean repository. Same hash.
+- [ ] Run `agent-cast fingerprint <repo>` (or `ro-fingerprint.sh`) twice on a clean repository. Same hash.
 - [ ] Edit a tracked file. Different hash.
 - [ ] Stage it, run, edit it again, run. Different hash.
 - [ ] Run `git status`, then the script. Same hash as before `git status`.
@@ -48,6 +48,6 @@ Check that child threads appear under the parent's Subagents tab and no extra `c
 - [ ] **G4**: Uncommitted edits needed by `work` prompt the user before launching the worktree.
 - [ ] **G5**: A read child that edits a file trips `ro-fingerprint` and its answer is withheld.
 - [ ] **G6**: Check and review stop at 2 rounds.
-- [ ] **plan-build-review v7**: registers only v7, names no model, and takes every model from `agent-cast.exe resolve` in its first step, plus `environment`, `buildEnvironment`, `factCheckModel` (`sol` default / `astra63` opt-in), subscription pools, and mandatory skills.
-- [ ] **cast-drift-watch v2**: keeps v1 intact, runs `agent-cast.exe validate` in a zero-token `step`, skips only when clean AND `~/.config/agent-cast/capabilities.json` is fresh (<= 14 days old and newer than `desktop-last-started-version`), and prompts otherwise.
-- [ ] **harness-audit v5**: keeps v3-v4 intact and records v5 `cacheReadHitPct`, `avgUncachedInputTokensPerTurn`, `avgTotalPromptTokensPerTurn`, `avgOutputTokensPerTurn`, and `outputSharePct` across all 3 providers.
+- [ ] **plan-build-review v7**: registers only v7, names no model, and takes every model from `agent-cast resolve` in its first step, plus `environment`, `buildEnvironment`, `factCheckModel` (`sol` default / `astra63` opt-in), subscription pools, and mandatory skills.
+- [ ] **cast-drift-watch v2** (optional, when installed): keeps v1 intact, runs `agent-cast validate` in a zero-token `step`, skips only when clean AND `~/.config/agent-cast/capabilities.json` is fresh (<= 14 days old and newer than `desktop-last-started-version`), and prompts otherwise.
+- [ ] **harness-audit v5** (optional, when installed): keeps v3-v4 intact and records v5 `cacheReadHitPct`, `avgUncachedInputTokensPerTurn`, `avgTotalPromptTokensPerTurn`, `avgOutputTokensPerTurn`, and `outputSharePct` across all 3 providers.

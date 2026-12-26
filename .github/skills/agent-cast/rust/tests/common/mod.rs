@@ -81,7 +81,11 @@ impl Sandbox {
         let sandbox = Sandbox { dir };
         fs::create_dir_all(sandbox.root().join("bin")).unwrap();
         fs::create_dir_all(sandbox.home()).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_agent-cast"), sandbox.exe()).unwrap();
+        // A just-written exe can be "Text file busy" while other test threads fork; a link is not written.
+        let built = env!("CARGO_BIN_EXE_agent-cast");
+        if !(cfg!(unix) && fs::hard_link(built, sandbox.exe()).is_ok()) {
+            fs::copy(built, sandbox.exe()).unwrap();
+        }
         for file in ["casting.json", "roles.example.yaml"] {
             fs::copy(bundle().join(file), sandbox.root().join(file)).unwrap();
         }
