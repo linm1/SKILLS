@@ -1,0 +1,128 @@
+mod casting;
+mod catalog;
+mod fingerprint;
+mod install;
+mod model_id;
+mod models;
+mod resolve;
+mod role;
+mod roles_file;
+mod validate;
+mod warnings;
+mod workflows;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+const USAGE: &str = "usage: agent-cast <command>
+  resolve [--capabilities F] [--roles F] [--defaults F] [--lead PROVIDER[/MODEL]]
+  validate [--root D] [--capabilities F] [--workflow F]
+  fingerprint [DIR]
+  install
+  models";
+
+pub struct Paths {
+    pub home: PathBuf,
+    pub t3: PathBuf,
+    /// The skill folder: the parent of the folder that holds the exe.
+    pub root: PathBuf,
+}
+
+impl Paths {
+    pub fn config(&self) -> PathBuf {
+        self.home.join(".config").join("agent-cast")
+    }
+
+    fn find() -> Result<Self, String> {
+        let var = |name: &str| {
+            std::env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let home = var("USERPROFILE")
+            .or_else(|| var("HOME"))
+            .ok_or("neither USERPROFILE nor HOME is set")?;
+        let t3 = var("T3CODE_HOME").unwrap_or_else(|| home.join(".t3"));
+        let exe = std::env::current_exe().map_err(|e| format!("cannot find the exe: {e}"))?;
+        let root = exe
+            .parent()
+            .and_then(|bin| bin.parent())
+            .ok_or("the exe has no skill folder above it")?;
+        Ok(Paths {
+            home,
+            t3,
+            root: root.to_path_buf(),
+        })
+    }
+}
+
+pub fn print_json(value: &serde_json::Value) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).expect("a JSON value always prints")
+    );
+}
+
+/// `--flag value` pairs, only the allowed ones.
+fn flags<'a>(args: &'a [String], allowed: &[&str]) -> Option<BTreeMap<&'a str, &'a str>> {
+    args.chunks(2)
+        .map(|pair| match pair {
+            [flag, value] if allowed.contains(&flag.as_str()) && !value.starts_with("--") => {
+                Some((flag.as_str(), value.as_str()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn run(args: &[String], paths: &Paths) -> Option<i32> {
+    let (command, rest) = args.split_first()?;
+    match command.as_str() {
+        "resolve" => {
+            let flags = flags(rest, &["--capabilities", "--roles", "--defaults", "--lead"])?;
+            let args = resolve::Args {
+                capabilities: flags.get("--capabilities").copied(),
+                roles: flags.get("--roles").copied(),
+                defaults: flags.get("--defaults").copied(),
+                lead: flags.get("--lead").copied(),
+            };
+            Some(resolve::command(&args, paths))
+        }
+        "validate" => {
+            let flags = flags(rest, &["--root", "--capabilities", "--workflow"])?;
+            let args = validate::Args {
+                root: flags.get("--root").copied(),
+                capabilities: flags.get("--capabilities").copied(),
+                workflow: flags.get("--workflow").copied(),
+            };
+            Some(validate::command(&args, paths))
+        }
+        "fingerprint" => match rest {
+            [] => Some(fingerprint::command(".")),
+            [dir] if !dir.starts_with("--") => Some(fingerprint::command(dir)),
+            _ => None,
+        },
+        "install" if rest.is_empty() => Some(install::command(paths)),
+        "models" if rest.is_empty() => Some(models::command(paths)),
+        _ => None,
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let paths = match Paths::find() {
+        Ok(paths) => paths,
+        Err(message) => {
+            eprintln!("ERROR: {message}");
+            std::process::exit(1);
+        }
+    };
+    let code = run(&args, &paths).unwrap_or_else(|| {
+        eprintln!("{USAGE}");
+        2
+    });
+    std::process::exit(code);
+}

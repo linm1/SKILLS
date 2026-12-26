@@ -1,0 +1,24 @@
+# Which AI model does each job. Your copy is ~/.config/agent-cast/roles.yaml.
+# Edit, save, done. The agent-cast exe never needs changing.
+#
+# provider: the name you know it by.
+# model:    a name without a version number takes the newest version.
+#           A <full model name> stays fixed on that one.
+# effort:   one of the model's levels, or default for the model's own.
+# Delete a line to use the skill's default.
+# To see the choices, run bin\agent-cast.exe models, or ask the agent.
+#
+# lead sets the lead for plan-build-review runs and for new lead threads you ask for.
+# It cannot change the turn that is already running.
+# options also answers quick questions (scene ask).
+
+lead:              { provider: anthropic, model: claude-opus,   effort: high }    # plans and decides
+planner:           { provider: google,    model: gemini-neon,   effort: high }    # drafts an independent plan
+options:           { provider: google,    model: gemini-neon,   effort: high }    # offers choices, answers quick questions
+fact_check:        { provider: openai,    model: gpt-sol,       effort: high }    # checks the plan against the code
+astra_deep:        { provider: openai,    model: gpt-astra,     effort: high }    # deeper fact check, on request
+worker:            { provider: anthropic, model: claude-sonnet, effort: high }    # writes the code
+reviewer:          { provider: openai,    model: gpt-sol,       effort: high }    # reviews the changes
+second_reviewer:   { provider: google,    model: gemini-neon,   effort: high }    # second review on large tasks
+scout_claude:      { provider: anthropic, model: claude-haiku,  effort: high }    # explores the code
+scout_antigravity: { provider: google,    model: gemini-helium, effort: default } # explores from another angle

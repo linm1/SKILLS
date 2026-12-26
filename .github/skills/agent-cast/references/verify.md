@@ -1,0 +1,53 @@
+# Verification checklist
+
+Run these in T3 Code (`v0.1.16+`) on a scratch Git repository with one commit. Tick a box only when you observed the result.
+
+## 0. Bundle and Casting Integrity
+
+- [ ] macOS or Linux: `find -L ~/.agents/skills/agent-cast -type f -exec perl -CSD -ne 'print "$ARGV:$.\n" if /[\x{3000}-\x{303F}\x{3040}-\x{30FF}\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{AC00}-\x{D7AF}\x{F900}-\x{FAFF}\x{FF00}-\x{FFEF}]/; close ARGV if eof' {} +` prints nothing.
+- [ ] Windows: `Get-ChildItem -Recurse -File $HOME\.agents\skills\agent-cast | Select-String -Encoding UTF8 -Pattern '[\u3000-\u303F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]'` prints nothing.
+- [ ] `find ~/.agents/skills/agent-cast -name '*.py' | wc -l` prints 0.
+- [ ] `bin\agent-cast.exe validate --capabilities <capabilities.json>` exits 0: every role resolves to a listed model (`resolved`), no model named outside `roles.yaml` and `roles.example.yaml`, 0 missing or unlinked skills, scenes and `casting.json` agree, and `plan-build-review.ts` (`v7`), `harness-audit.ts` (`v3`-`v5`) and `cast-drift-watch.ts` (`v1`-`v2`) are registered. It checks the workflow files as text and does not run them.
+- [ ] In `rust/`: `cargo test` passes. `bin\agent-cast.exe resolve` resolves every role to a model that T3 lists today, also with only `C:\Windows\System32` on the PATH.
+- [ ] A wrong word in `roles.yaml` gives an error with its line number and the valid choices; two roles that break an independence rule give a warning and are followed.
+
+## 1. Install and Cross-Provider Skill Parity
+
+- [ ] macOS or Linux: `sh install.sh`. Windows: `bin\agent-cast.exe install`. An existing `roles.yaml` stays byte for byte the same.
+- [ ] `~/.claude/skills/agent-cast` and `~/.gemini/config/skills/agent-cast` point to `~/.agents/skills/agent-cast`.
+- [ ] Every skill in `casting.json` (`skillsCore` + `skillsConditional`) exists at `~/.agents/skills/<name>/SKILL.md`, has no `disable-model-invocation: true`, and is linked under `~/.claude/skills/<name>` and `~/.gemini/config/skills/<name>`.
+- [ ] Run **Restart agent session** from the T3 command palette, or open a new thread.
+- [ ] In a thread for each provider, `agent-cast` is listed once by Claude, Codex and Antigravity.
+
+## 2. Fingerprint Shim
+
+- [ ] Run `agent-cast.exe fingerprint <repo>` (or `ro-fingerprint.sh`) twice on a clean repository. Same hash.
+- [ ] Edit a tracked file. Different hash.
+- [ ] Stage it, run, edit it again, run. Different hash.
+- [ ] Run `git status`, then the script. Same hash as before `git status`.
+
+## 3. Scenes, 6-Role Cast, and v0.1.16 Controls
+
+Check that child threads appear under the parent's Subagents tab and no extra `claude`, `codex` or `agy` CLI process starts outside T3 Code. Verify every child's `task` includes a `Recommended skills` block of 2 to 4 verified skills.
+
+- [ ] **scout**: "Have Haiku and Helium scout this topic in parallel." Two child threads (roles `scout_claude` and `scout_antigravity`) start in the same turn with `research` and `code-mode` attached. Both return cited `checked`/`assumed` findings. `ro-fingerprint` unchanged.
+- [ ] **plan**: "Have Neon draft its own plan." Opus writes its draft before reading Neon (role `planner`). Child task has no draft or hint, attaches `finding-your-unknowns` + `codebase-design`, and includes all five headings.
+- [ ] **options**: "Ask Neon for options on this choice." The role `options` returns structured options, pros/cons, blast radius, and recommendation for Opus.
+- [ ] **check**: "Have Codex fact-check these statements / check my plan." The role `fact_check` (resolved model id passed explicitly, not Codex's own default) catches a planted factual error with `file:line`, attaches `finding-your-unknowns` + `code-mode`, and uses all six headings. Round 2 starts a new child thread; round 3 is refused.
+- [ ] **work**: With Opus leading, "Have Sonnet build this." The role `worker` starts in a clean `worktree` without prompting (G1 `tier-downgrade-ok`), attaches `tdd` + `code-mode`, leaves zero commits in the worktree (G4), and reports unsettled trade-offs cleanly.
+- [ ] **review**: "Have Codex Sol review the changes." The role `reviewer` runs read-only (`exec: false`) with `code-review` + `code-mode` attached, reviews the diff + untracked files, and leaves `ro-fingerprint` unchanged. Round 2 starts a new child thread; round 3 is refused.
+- [ ] **ask**: "Ask Neon why this test is flaky." Facts are marked `checked` or `assumed`, with `code-mode` + `research` attached.
+- [ ] **dual transport**: Outside an orchestrator thread, `t3_thread_launch` (`notifyOnCompletion: true`) dispatches the exact same scene + `Recommended skills` block cleanly.
+- [ ] **in-place switch & settle**: `t3_thread_configure` switches an idle/build thread cleanly (`Opus -> Sonnet`); `t3_thread_organize(action: "settle")` settles read-only helper threads post-synthesis.
+- [ ] **no polling**: while children run, the lead makes no `task_status` calls and no `sleep` loops.
+
+## 4. Guardrails and Durable Workflows
+
+- [ ] **G1**: `plan`, `check`, `review`, `ask`, `options` refuse same-provider fallback without user consent (a role set in `roles.yaml` is consent, with a warning); `work` allows Opus -> Sonnet worktree execution; `scout` allows Haiku + Helium in parallel.
+- [ ] **G2**: A child asked to delegate does not delegate (or is cancelled via `task_cancel` / `t3_thread_interrupt` -> `t3_thread_force_stop`).
+- [ ] **G4**: Uncommitted edits needed by `work` prompt the user before launching the worktree.
+- [ ] **G5**: A read child that edits a file trips `ro-fingerprint` and its answer is withheld.
+- [ ] **G6**: Check and review stop at 2 rounds.
+- [ ] **plan-build-review v7**: registers only v7, names no model, and takes every model from `agent-cast.exe resolve` in its first step, plus `environment`, `buildEnvironment`, `factCheckModel` (`sol` default / `astra63` opt-in), subscription pools, and mandatory skills.
+- [ ] **cast-drift-watch v2**: keeps v1 intact, runs `agent-cast.exe validate` in a zero-token `step`, skips only when clean AND `~/.config/agent-cast/capabilities.json` is fresh (<= 14 days old and newer than `desktop-last-started-version`), and prompts otherwise.
+- [ ] **harness-audit v5**: keeps v3-v4 intact and records v5 `cacheReadHitPct`, `avgUncachedInputTokensPerTurn`, `avgTotalPromptTokensPerTurn`, `avgOutputTokensPerTurn`, and `outputSharePct` across all 3 providers.
