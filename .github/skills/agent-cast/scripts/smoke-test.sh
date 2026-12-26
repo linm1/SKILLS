@@ -33,7 +33,7 @@ trap cleanup EXIT
 if git -C "$work" rev-parse --git-dir >/dev/null 2>&1; then fail "$work is inside a git repository"; fi
 
 use_home() {
-  mkdir -p "$1"
+  mkdir -p "$1/AppData/Local" # without it Windows PowerShell writes its cache to the current folder
   HOME=$(native "$1")
   USERPROFILE=$HOME
   T3CODE_HOME=$(native "$1/.t3")
@@ -82,6 +82,19 @@ else
   PATH=/usr/bin:/bin
 fi
 if command -v cargo >/dev/null; then fail "cargo is still on PATH=$PATH"; fi
+# Linux has a system Python in /usr/bin: stand-ins in front of it record any use.
+if [ ! "$windows" ]; then
+  mkdir "$work/shims"
+  for tool in node python python3; do
+    printf '#!/bin/sh\necho %s >>"%s"\nexit 99\n' "$tool" "$work/used" >"$work/shims/$tool"
+  done
+  chmod +x "$work/shims"/*
+  PATH="$work/shims:$PATH"
+else
+  for tool in node python python3; do
+    if command -v "$tool" >/dev/null; then fail "$tool is still on PATH=$PATH"; fi
+  done
+fi
 
 home="$work/smoke home"
 use_home "$home"
@@ -129,6 +142,16 @@ first=$("$program" fingerprint "$(native "$work/repo")")
 second=$("$program" fingerprint "$(native "$work/repo")")
 [ "$first" ] && [ "$first" = "$second" ] || fail "fingerprint: '$first' then '$second'"
 
+# The fallback script must also see a change that is only in the index.
+stage() { echo "$1" >"$work/repo/file.txt"; git -C "$work/repo" add file.txt; echo end >"$work/repo/file.txt"; }
+stage one
+git -C "$work/repo" -c user.name=t -c user.email=t@example.invalid commit -qm first
+stage two
+first=$(sh "$package/scripts/ro-fingerprint.sh" "$work/repo")
+[ "$first" = "$(sh "$package/scripts/ro-fingerprint.sh" "$work/repo")" ] || fail "ro-fingerprint.sh is not stable"
+stage three
+[ "$first" != "$(sh "$package/scripts/ro-fingerprint.sh" "$work/repo")" ] || fail "ro-fingerprint.sh missed a staged change"
+
 # --- a second install keeps the user's files ---
 echo '# my note' >>"$roles"
 echo '// my own workflow' >"$workflow"
@@ -150,11 +173,14 @@ printf '\0not a program' >"$work/no program/bin/$name"
 chmod +x "$work/no program/bin/$name"
 if run_install "$work/no program" >/dev/null 2>&1; then fail "a program that cannot start passed"; fi
 
+[ ! -e "$work/used" ] || fail "something ran: $(sort -u "$work/used" | tr '\n' ' ')"
+
 # --- build from source through the install script, in the checkout ---
 PATH=$full_path
 use_home "$work/source home"
 made_bin=1
-run_install "$skill"
+# Another target folder, as a user's own cargo settings can have.
+CARGO_TARGET_DIR=$(native "$work/target") run_install "$skill"
 [ -x "$skill/bin/$name" ] || fail "the install script built no bin/$name"
 cmp "$skill/bin/$name" "$work/source home/.agents/skills/agent-cast/bin/$name"
 

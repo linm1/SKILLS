@@ -4,6 +4,8 @@
 
 agent-cast's `install`, `resolve`, `models` and `fingerprint` work without them. `validate` reports each missing one as an error. Copy them into `~/.agents/skills/<name>`, then run the install script again to link them.
 
+Two of them have no known source (see the table), so without your own copies `validate` keeps reporting those two. That does not stop agent-cast: leave them out when you attach skills.
+
 | Skill | Source | Licence | Folder in the source |
 |---|---|---|---|
 | `code-mode` | this repo (needs Python for its own script) | no licence file | `.github/skills/code-mode` |
@@ -33,7 +35,7 @@ Run this in an empty folder, on Linux, macOS or Git Bash on Windows. Set `repo` 
 
 ```sh
 repo=/path/to/your/clone
-dest="$HOME/.agents/skills"
+dest="${USERPROFILE:-$HOME}/.agents/skills" # Git Bash can have another HOME than Windows
 mkdir -p "$dest"
 
 for s in code-mode finding-your-unknowns x-post-fetch; do cp -R "$repo/.github/skills/$s" "$dest/$s"; done

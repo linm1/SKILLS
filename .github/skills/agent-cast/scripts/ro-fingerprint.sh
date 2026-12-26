@@ -12,6 +12,7 @@ if g rev-parse --git-dir >/dev/null 2>&1; then
     g rev-parse HEAD 2>/dev/null || echo NO_HEAD
     g status --porcelain=v1 -uall
     g diff HEAD --binary 2>/dev/null || g diff --binary
+    g diff --cached --binary  # what is staged can change while the files stay the same
     g ls-files --others --exclude-standard | g hash-object --stdin-paths
   } | hash256 | cut -d' ' -f1
 else
