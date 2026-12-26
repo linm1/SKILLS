@@ -393,6 +393,13 @@ async function runRepair(): Promise<{ ok: boolean; output: string }> {
   return { ok: res.ok, output: (res.ok ? res.stdout : res.stderr || res.stdout).trim().slice(0, 1000) };
 }
 
+// Install refuses to run on the first, and only T3 Code itself fixes the second.
+function onlyUserCanFix(errors: readonly string[]): string | undefined {
+  const oldProgram = errors.find((e) => e.includes("was not built from the source"));
+  const onlyNoModelList = errors.every((e) => e.startsWith("No local T3 model list found"));
+  return oldProgram ?? (onlyNoModelList ? errors[0] : undefined);
+}
+
 export default workflow(
   "cast-drift-watch",
   {
@@ -413,7 +420,9 @@ export default workflow(
       { returns: Schema.Struct({ check: DriftCheckResult, repairable: Schema.Boolean }) },
       Effect.promise(async () => ({ check: await runValidateCastV3(), repairable: hasProgram() })),
     );
-    const { check, repairable } = initial;
+    const { check } = initial;
+    const blocker = onlyUserCanFix(check.errors);
+    const repairable = initial.repairable && !blocker;
 
     if (check.ok) {
       const notes = check.warnings.length > 0 ? `; warnings: ${check.warnings.join(" | ")}` : "";
@@ -425,7 +434,7 @@ export default workflow(
       kind: "drift",
       title: repairable
         ? `agent-cast drift: ${check.errors.length} problem(s). Repair re-links the skills and puts the skill's workflows back; your versions go to ~/.config/agent-cast/backups. It cannot download helper skills (see references/helper-skills.md) or edit roles.yaml.`
-        : `agent-cast drift: ${check.errors[0]}`,
+        : `agent-cast drift: ${blocker ?? check.errors[0]}`,
       choices: [action, "acknowledge"],
       data: check,
       timeout: "20 hours",

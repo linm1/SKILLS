@@ -300,8 +300,7 @@ fn routing(casting: &Casting, source: &str, report: &mut Report) {
     }
 }
 
-fn workflow_files(casting: &Casting, main: &Path, report: &mut Report) {
-    let folder = main.parent().unwrap_or(Path::new("."));
+fn workflow_files(casting: &Casting, main: &Path, folder: &Path, report: &mut Report) {
     let files: [(PathBuf, &str, &[u64]); 3] = [
         (main.to_path_buf(), "plan-build-review", &[7]),
         (folder.join("harness-audit.ts"), "harness-audit", &[3, 4, 5]),
@@ -405,11 +404,12 @@ fn skill_links(home: &Path, report: &mut Report) {
             }
         }
     }
-    let own = |dir: &Path| fs::read_to_string(dir.join("agent-cast").join("SKILL.md"));
+    let own = skills.join("agent-cast");
     for dir in &links {
-        if matches!((own(dir), own(&skills)), (Ok(a), Ok(b)) if !drift::same_text(&a, &b)) {
+        let entry = dir.join("agent-cast");
+        if entry.exists() && own.exists() && !install::same_place(&entry, &own) {
             report.errors.push(format!(
-                "agent-cast in {} is a different copy, not a link: run install",
+                "agent-cast in {} is a separate copy, not a link: run install",
                 shown(dir)
             ));
         }
@@ -510,7 +510,7 @@ pub fn command(args: &Args, paths: &Paths) -> i32 {
                 }
             }
             report.errors.extend(drift::installed(&root, paths));
-            workflow_files(&casting, &main, &mut report);
+            workflow_files(&casting, &main, &paths.workflows(), &mut report);
             skill_links(&paths.home, &mut report);
             models(args, paths, &casting, &mut report);
         }

@@ -46,12 +46,17 @@ fn backup_folder(backups: &Path) -> Result<PathBuf, String> {
         .elapsed()
         .map_or(0, |d| d.as_secs());
     let mut folder = backups.join(format!("install-{seconds}"));
+    let fail = |folder: &Path, e: io::Error| format!("cannot create {}: {e}", folder.display());
+    fs::create_dir_all(backups).map_err(|e| fail(backups, e))?;
     let mut again = 1;
-    while folder.exists() {
+    // Creating decides, not a look beforehand: another install may run at the same moment.
+    while let Err(e) = fs::create_dir(&folder) {
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            return Err(fail(&folder, e));
+        }
         again += 1;
         folder = backups.join(format!("install-{seconds}-{again}"));
     }
-    fs::create_dir_all(&folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
     Ok(folder)
 }
 
@@ -328,4 +333,18 @@ pub fn command(paths: &Paths, update_workflows: bool) -> i32 {
             1
         }
     }
+}
+
+#[test]
+fn installs_at_the_same_moment_never_share_a_backup_folder() {
+    let backups = std::env::temp_dir().join(format!("acast-backups-{}", std::process::id()));
+    let folders: Vec<_> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| backup_folder(&backups).unwrap()))
+            .collect();
+        all.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    let different: std::collections::BTreeSet<_> = folders.iter().collect();
+    let _ = fs::remove_dir_all(&backups);
+    assert_eq!(different.len(), folders.len());
 }
