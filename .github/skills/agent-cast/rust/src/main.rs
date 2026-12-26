@@ -1,5 +1,6 @@
 mod casting;
 mod catalog;
+mod drift;
 mod fingerprint;
 mod install;
 mod model_id;
@@ -18,12 +19,14 @@ const USAGE: &str = "usage: agent-cast <command>
   resolve [--capabilities F] [--roles F] [--defaults F] [--lead PROVIDER[/MODEL]]
   validate [--root D] [--capabilities F] [--workflow F]
   fingerprint [DIR]
-  install
+  install [--update-workflows]
   models";
 
 pub struct Paths {
     pub home: PathBuf,
     pub t3: PathBuf,
+    /// Set when T3 is told to read its workflows from another folder.
+    pub t3_workflows: Option<PathBuf>,
     /// The skill folder: the parent of the folder that holds the exe.
     pub root: PathBuf,
 }
@@ -31,6 +34,17 @@ pub struct Paths {
 impl Paths {
     pub fn config(&self) -> PathBuf {
         self.home.join(".config").join("agent-cast")
+    }
+
+    /// Where the skill is installed.
+    pub fn skill(&self) -> PathBuf {
+        self.home.join(".agents").join("skills").join("agent-cast")
+    }
+
+    pub fn workflows(&self) -> PathBuf {
+        self.t3_workflows
+            .clone()
+            .unwrap_or_else(|| self.t3.join("workflows"))
     }
 
     fn find() -> Result<Self, String> {
@@ -57,6 +71,7 @@ impl Paths {
         Ok(Paths {
             home,
             t3,
+            t3_workflows: var("T3CODE_WORKFLOWS"),
             root: root.to_path_buf(),
         })
     }
@@ -108,7 +123,11 @@ fn run(args: &[String], paths: &Paths) -> Option<i32> {
             [dir] if !dir.starts_with("--") => Some(fingerprint::command(dir)),
             _ => None,
         },
-        "install" if rest.is_empty() => Some(install::command(paths)),
+        "install" => match rest {
+            [] => Some(install::command(paths, false)),
+            [flag] if flag == "--update-workflows" => Some(install::command(paths, true)),
+            _ => None,
+        },
         "models" if rest.is_empty() => Some(models::command(paths)),
         _ => None,
     }

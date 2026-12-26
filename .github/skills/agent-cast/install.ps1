@@ -17,7 +17,7 @@ if (-not (Test-Path -LiteralPath $program -PathType Leaf)) {
 }
 # A program that cannot start sets no exit code, so without the catch the script would exit 0.
 try {
-    & $program install
+    & $program install @args
 } catch {
     [Console]::Error.WriteLine("ERROR: cannot run ${program}: $_")
     exit 1

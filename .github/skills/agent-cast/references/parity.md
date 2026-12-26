@@ -37,7 +37,7 @@ T3 Code version verified: `t3 v0.1.16` (live CLI, `orchestrator_capabilities`, a
 3. **Thread Groups (Beta) in `t3_thread_organize`:**
    - In v0.1.16, `t3_thread_organize.json` exposes `pin | unpin | snooze | unsnooze | settle | unsettle | archive | unarchive | mark_unread` without group-ID parameters yet. `SKILL.md` uses `t3_thread_organize(action: "settle")` for automated post-run hygiene and leaves Thread Groups as a UI/beta capability until MCP group parameters ship.
 4. **Zero-token scheduled task pre-check scripts:**
-   - In v0.1.16, `schedule_task.json` does not expose a pre-check shell command field. **Verified native alternative:** `~/.t3/workflows/cast-drift-watch.ts` (v2; optional, not part of this repo, as is `harness-audit.ts`) runs a zero-token `step("validate-cast", ...)` first and exits via `skip(...)` without launching any LLM thread only when validation passes AND `~/.config/agent-cast/capabilities.json` is fresh (not missing, <= 14 days old, and newer than `~/.t3/userdata/desktop-last-started-version`). If the snapshot is missing or stale after a T3 upgrade, it prompts the user instead of reporting clean.
+   - In v0.1.16, `schedule_task.json` does not expose a pre-check shell command field. **Verified native alternative:** `~/.t3/workflows/cast-drift-watch.ts` (v3) runs a zero-token `step("validate-cast", ...)` first and exits via `skip(...)` without launching any LLM thread when validation passes. The models are checked against T3's own list, so no snapshot has to be saved or kept fresh.
 5. **Provider read-only enforcement (G5):**
    - Documented above (`agent-cast fingerprint`, `scripts/ro-fingerprint.sh`).
 

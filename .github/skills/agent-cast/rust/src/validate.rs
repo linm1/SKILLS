@@ -3,7 +3,7 @@
 use crate::casting::{entries, strings, text, Casting};
 use crate::role::{Resolved, Target};
 use crate::roles_file::RolesFile;
-use crate::{catalog, install, resolve, role, warnings, workflows, Paths};
+use crate::{catalog, drift, install, resolve, role, warnings, workflows, Paths};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -308,21 +308,13 @@ fn workflow_files(casting: &Casting, main: &Path, report: &mut Report) {
         (
             folder.join("cast-drift-watch.ts"),
             "cast-drift-watch",
-            &[1, 2],
+            &[1, 2, 3],
         ),
     ];
     let (words, families) = (family_words(casting), families(casting));
     for (file, name, wanted) in files {
         let source = match fs::read_to_string(&file) {
             Ok(source) => source,
-            // Only plan-build-review.ts ships with the skill.
-            Err(e) if e.kind() == ErrorKind::NotFound && name != "plan-build-review" => {
-                report.warnings.push(format!(
-                    "Optional workflow file not installed: {}",
-                    file.display()
-                ));
-                continue;
-            }
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 report
                     .errors
@@ -396,6 +388,14 @@ fn skill_links(home: &Path, report: &mut Report) {
         }
         for dir in &links {
             let path = dir.join(skill);
+            let linked = fs::read_to_string(path.join("SKILL.md"));
+            if linked.is_ok_and(|linked| !drift::same_text(&linked, &content)) {
+                report.warnings.push(format!(
+                    "Skill \"{skill}\" in {} is a different copy, not a link to {}: remove it and run install",
+                    path.display(),
+                    skills.join(skill).display()
+                ));
+            }
             if !path.join("SKILL.md").exists() {
                 report.errors.push(format!(
                     "Skill \"{skill}\" missing or broken in {} ({})",
@@ -403,6 +403,15 @@ fn skill_links(home: &Path, report: &mut Report) {
                     path.display()
                 ));
             }
+        }
+    }
+    let own = |dir: &Path| fs::read_to_string(dir.join("agent-cast").join("SKILL.md"));
+    for dir in &links {
+        if matches!((own(dir), own(&skills)), (Ok(a), Ok(b)) if !drift::same_text(&a, &b)) {
+            report.errors.push(format!(
+                "agent-cast in {} is a different copy, not a link: run install",
+                shown(dir)
+            ));
         }
     }
     for dir in links.iter().chain([&skills]) {
@@ -437,8 +446,8 @@ fn models(args: &Args, paths: &Paths, casting: &Casting, report: &mut Report) {
             return;
         }
         None if live.empty_t3 => {
-            report.warnings.push(
-                "No --capabilities file passed and no local T3 model catalog found; only roles.yaml was checked.".into(),
+            report.errors.push(
+                "No local T3 model list found, so the models are not checked: open T3 Code once, or pass --capabilities.".into(),
             );
             report.errors.extend(file.errors);
             for (name, line) in &file.roles {
@@ -483,7 +492,7 @@ fn models(args: &Args, paths: &Paths, casting: &Casting, report: &mut Report) {
 pub fn command(args: &Args, paths: &Paths) -> i32 {
     let root = args.root.map_or(paths.root.clone(), PathBuf::from);
     let main = args.workflow.map_or(
-        paths.t3.join("workflows").join("plan-build-review.ts"),
+        paths.workflows().join("plan-build-review.ts"),
         PathBuf::from,
     );
     let mut report = Report::default();
@@ -500,6 +509,7 @@ pub fn command(args: &Args, paths: &Paths) -> i32 {
                     scene(&root, &casting, name, &mut report);
                 }
             }
+            report.errors.extend(drift::installed(&root, paths));
             workflow_files(&casting, &main, &mut report);
             skill_links(&paths.home, &mut report);
             models(args, paths, &casting, &mut report);
