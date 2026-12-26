@@ -12,6 +12,7 @@ Ready-to-use AI helper skills for VS Code Copilot Chat.
 - **req-to-spec** — Turn a plain-English requirement into a checked technical spec plus a copy-paste hand-off prompt for an AI coding agent. Rust, Python or TypeScript, clinical-aware. No setup needed (Python 3.8+ for the optional validator).
 - **code-mode** — Batch multi-step file reads, searches, parallel shell probes, clean web extraction, and PDF/XLSX slicing into one bounded Python call to keep raw payloads out of context. Works on Python 3.8+ stdlib with no setup needed.
 - **x-post-fetch** — Retrieve and search public X posts, follow threads, and verify sources for numeric claims. Python 3 only.
+- **agentic-security-review** — Security review of agent tooling (MCP servers, skills, packages) before you trust it, and of AI features before you ship them. No setup needed.
 - **agent-cast** — Inside T3 Code, hand planning, checking, building and review to other models. Needs its install script run once, see [agent-cast](#agent-cast).
 
 ## First-time setup
