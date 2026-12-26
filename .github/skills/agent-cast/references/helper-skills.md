@@ -35,7 +35,7 @@ Run this in an empty folder, on Linux, macOS or Git Bash on Windows. Set `repo` 
 
 ```sh
 repo=/path/to/your/clone
-dest="${USERPROFILE:-$HOME}/.agents/skills" # Git Bash can have another HOME than Windows
+dest="$HOME/.agents/skills" # Git Bash with a HOME of its own: use "$USERPROFILE/.agents/skills"
 mkdir -p "$dest"
 
 for s in code-mode finding-your-unknowns x-post-fetch; do cp -R "$repo/.github/skills/$s" "$dest/$s"; done

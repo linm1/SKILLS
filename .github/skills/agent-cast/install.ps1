@@ -8,8 +8,12 @@ if (-not (Test-Path -LiteralPath $program -PathType Leaf)) {
         exit 1
     }
     # Puts the program in bin\ wherever the user's cargo settings make it build.
-    cargo install --path (Join-Path $PSScriptRoot 'rust') --root $PSScriptRoot --locked --no-track
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    # From rust\, so that a relative target folder lands there and is not installed along.
+    Push-Location -LiteralPath (Join-Path $PSScriptRoot 'rust') -ErrorAction Stop
+    cargo install --path . --root $PSScriptRoot --locked --no-track
+    $code = $LASTEXITCODE
+    Pop-Location
+    if ($code -ne 0) { exit $code }
 }
 # A program that cannot start sets no exit code, so without the catch the script would exit 0.
 try {

@@ -179,8 +179,10 @@ if run_install "$work/no program" >/dev/null 2>&1; then fail "a program that can
 PATH=$full_path
 use_home "$work/source home"
 made_bin=1
-# Another target folder, as a user's own cargo settings can have.
-CARGO_TARGET_DIR=$(native "$work/target") run_install "$skill"
+# Another, relative target folder, as a user's own cargo settings can have.
+cd "$skill"
+CARGO_TARGET_DIR=target/smoke run_install "$skill"
+[ ! -e "$skill/target" ] || fail "build output landed in the skill folder"
 [ -x "$skill/bin/$name" ] || fail "the install script built no bin/$name"
 cmp "$skill/bin/$name" "$work/source home/.agents/skills/agent-cast/bin/$name"
 

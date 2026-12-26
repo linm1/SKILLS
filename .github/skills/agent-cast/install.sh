@@ -10,6 +10,8 @@ if [ ! -f "$program" ]; then
     exit 1
   fi
   # Puts the program in bin/ wherever the user's cargo settings make it build.
-  cargo install --path "$src/rust" --root "$src" --locked --no-track
+  # From rust/, so that a relative target folder lands there and is not installed along.
+  cd -- "$src/rust"
+  cargo install --path . --root "$src" --locked --no-track
 fi
 exec "$program" install
