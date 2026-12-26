@@ -1,0 +1,128 @@
+{
+  "roles": {
+    "lead": {
+      "providerInstanceId": "claudeAgent",
+      "model": "claude-opus-5-6",
+      "options": {
+        "effort": "high"
+      }
+    },
+    "planner": {
+      "providerInstanceId": "antigravity",
+      "model": "gemini-4-neon",
+      "options": {
+        "thought_level": "high"
+      }
+    },
+    "options": {
+      "providerInstanceId": "antigravity",
+      "model": "gemini-4-neon",
+      "options": {
+        "thought_level": "high"
+      }
+    },
+    "second_reviewer": {
+      "providerInstanceId": "antigravity",
+      "model": "gemini-4-neon",
+      "options": {
+        "thought_level": "high"
+      }
+    },
+    "fact_check": {
+      "providerInstanceId": "codex",
+      "model": "gpt-6.2-sol",
+      "options": {
+        "reasoningEffort": "high"
+      }
+    },
+    "reviewer": {
+      "providerInstanceId": "codex",
+      "model": "gpt-6.2-sol",
+      "options": {
+        "reasoningEffort": "high"
+      }
+    },
+    "astra_deep": {
+      "providerInstanceId": "codex",
+      "model": "gpt-6.3-astra",
+      "options": {
+        "reasoningEffort": "high"
+      }
+    },
+    "worker": {
+      "providerInstanceId": "claudeAgent",
+      "model": "claude-sonnet-5-6",
+      "options": {
+        "effort": "high"
+      }
+    },
+    "scout_claude": {
+      "providerInstanceId": "claudeAgent",
+      "model": "claude-haiku-5-5",
+      "options": {
+        "effort": "high"
+      }
+    },
+    "scout_antigravity": {
+      "providerInstanceId": "antigravity",
+      "model": "gemini-helium"
+    }
+  },
+  "scenes": {
+    "plan": {
+      "providerInstanceId": "antigravity",
+      "model": "gemini-4-neon",
+      "options": {
+        "thought_level": "high"
+      }
+    },
+    "check": {
+      "providerInstanceId": "codex",
+      "model": "gpt-6.2-sol",
+      "options": {
+        "reasoningEffort": "high"
+      }
+    },
+    "work": {
+      "providerInstanceId": "claudeAgent",
+      "model": "claude-sonnet-5-6",
+      "options": {
+        "effort": "high"
+      }
+    },
+    "review": {
+      "providerInstanceId": "codex",
+      "model": "gpt-6.2-sol",
+      "options": {
+        "reasoningEffort": "high"
+      }
+    },
+    "ask": {
+      "providerInstanceId": "antigravity",
+      "model": "gemini-4-neon",
+      "options": {
+        "thought_level": "high"
+      }
+    },
+    "options": {
+      "providerInstanceId": "antigravity",
+      "model": "gemini-4-neon",
+      "options": {
+        "thought_level": "high"
+      }
+    },
+    "scout": [
+      {
+        "providerInstanceId": "claudeAgent",
+        "model": "claude-haiku-5-5",
+        "options": {
+          "effort": "high"
+        }
+      },
+      {
+        "providerInstanceId": "antigravity",
+        "model": "gemini-helium"
+      }
+    ]
+  }
+}

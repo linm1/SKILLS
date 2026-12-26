@@ -1,0 +1,120 @@
+{
+  "instanceId": "codex",
+  "displayName": "Codex",
+  "enabled": true,
+  "status": "ready",
+  "models": [
+    {
+      "slug": "gpt-6.3-astra",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "reasoningEffort",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              },
+              {
+                "id": "xhigh"
+              },
+              {
+                "id": "max"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "gpt-6.2-astra",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "reasoningEffort",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              },
+              {
+                "id": "xhigh"
+              },
+              {
+                "id": "max"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "gpt-6.2-sol",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "reasoningEffort",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              },
+              {
+                "id": "xhigh"
+              },
+              {
+                "id": "max"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "gpt-6-luna",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "reasoningEffort",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              },
+              {
+                "id": "xhigh"
+              },
+              {
+                "id": "max"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

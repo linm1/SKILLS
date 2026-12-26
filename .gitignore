@@ -21,3 +21,7 @@ __pycache__/
 # Local file transfer staging
 /.tmp.drivedownload/
 /.tmp.driveupload/
+
+# agent-cast: programs are built by CI or by install.sh / install.ps1, never committed
+/.github/skills/agent-cast/bin/
+/.github/skills/agent-cast/rust/target/

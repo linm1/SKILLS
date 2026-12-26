@@ -1,0 +1,176 @@
+{
+  "instanceId": "claudeAgent",
+  "displayName": "Claude",
+  "enabled": true,
+  "status": "ready",
+  "models": [
+    {
+      "slug": "claude-opus-5-6",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "effort",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              },
+              {
+                "id": "xhigh"
+              },
+              {
+                "id": "max"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "claude-sonnet-5-6",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "effort",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              },
+              {
+                "id": "xhigh"
+              },
+              {
+                "id": "max"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "claude-opus-5-5",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "effort",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              },
+              {
+                "id": "xhigh"
+              },
+              {
+                "id": "max"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "claude-sonnet-5-5",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "effort",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              },
+              {
+                "id": "xhigh"
+              },
+              {
+                "id": "max"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "claude-fable-5-2",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "effort",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              },
+              {
+                "id": "xhigh"
+              },
+              {
+                "id": "max"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "slug": "claude-haiku-5-5",
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "effort",
+            "type": "select",
+            "options": [
+              {
+                "id": "low"
+              },
+              {
+                "id": "medium"
+              },
+              {
+                "id": "high"
+              },
+              {
+                "id": "xhigh"
+              },
+              {
+                "id": "max"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

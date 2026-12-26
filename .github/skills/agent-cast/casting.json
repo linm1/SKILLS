@@ -1,0 +1,346 @@
+{
+  "schemaVersion": 1,
+  "description": "Provider facts, concurrency pools, independence rules, scenes, and skill attachment. It names no model: roles.yaml does, and roles.example.yaml holds the defaults.",
+  "skillsRoot": "~/.agents/skills",
+  "maxAttachedSkills": 4,
+  "transports": {
+    "primary": "delegate_task",
+    "fallback": "t3_thread_launch",
+    "fallbackDefaults": {
+      "notifyOnCompletion": true
+    }
+  },
+  "postRunHygiene": {
+    "settleReadScenes": true
+  },
+  "subscriptions": {
+    "claudeAgent": {
+      "displayName": "Claude",
+      "aliases": [
+        "anthropic"
+      ],
+      "effortOption": "effort",
+      "pool": "sub:claude",
+      "poolLimit": 4
+    },
+    "codex": {
+      "displayName": "Codex",
+      "aliases": [
+        "openai"
+      ],
+      "effortOption": "reasoningEffort",
+      "pool": "sub:codex",
+      "poolLimit": 3
+    },
+    "antigravity": {
+      "displayName": "Antigravity",
+      "aliases": [
+        "google"
+      ],
+      "effortOption": "thought_level",
+      "pool": "sub:antigravity",
+      "poolLimit": 4
+    }
+  },
+  "effortOptionHints": [
+    "effort",
+    "reason",
+    "think",
+    "thought"
+  ],
+  "independence": {
+    "differsFromLead": [
+      "planner",
+      "options",
+      "fact_check",
+      "astra_deep",
+      "reviewer",
+      "second_reviewer"
+    ],
+    "differsFromWorker": [
+      "reviewer",
+      "second_reviewer"
+    ]
+  },
+  "scenes": {
+    "plan": {
+      "no": 1,
+      "role": "design",
+      "access": "read",
+      "exec": true,
+      "isolation": "shared",
+      "maxRounds": null,
+      "independence": "cross-provider",
+      "targetRole": "planner",
+      "skillsCore": [
+        "finding-your-unknowns",
+        "codebase-design"
+      ],
+      "skillsConditional": [
+        "domain-modeling",
+        "improve-codebase-architecture",
+        "prototype",
+        "design-taste-frontend",
+        "writing-for-agents",
+        "t3-workflows"
+      ]
+    },
+    "check": {
+      "no": 2,
+      "role": "review",
+      "access": "read",
+      "exec": true,
+      "isolation": "shared",
+      "maxRounds": 2,
+      "independence": "cross-provider",
+      "targetRole": "fact_check",
+      "skillsCore": [
+        "finding-your-unknowns",
+        "code-mode"
+      ],
+      "skillsConditional": [
+        "agentic-security-review",
+        "diagnose",
+        "domain-modeling"
+      ]
+    },
+    "work": {
+      "no": 3,
+      "role": "implementation",
+      "access": "write",
+      "exec": true,
+      "isolation": "worktree",
+      "maxRounds": null,
+      "independence": "tier-downgrade-ok",
+      "targetRole": "worker",
+      "skillsCore": [
+        "tdd",
+        "code-mode"
+      ],
+      "skillsConditional": [
+        "diagnose",
+        "codebase-design",
+        "design-taste-frontend",
+        "writing-for-agents",
+        "t3-workflows",
+        "pr"
+      ]
+    },
+    "review": {
+      "no": 4,
+      "role": "review",
+      "access": "read",
+      "exec": false,
+      "isolation": "shared",
+      "maxRounds": 2,
+      "diff": true,
+      "independence": "cross-provider",
+      "targetRole": "reviewer",
+      "skillsCore": [
+        "code-review",
+        "code-mode"
+      ],
+      "skillsConditional": [
+        "agentic-security-review",
+        "codebase-design",
+        "diagnose"
+      ]
+    },
+    "ask": {
+      "no": 5,
+      "role": "research",
+      "access": "read",
+      "exec": true,
+      "isolation": "shared",
+      "maxRounds": null,
+      "independence": "cross-provider",
+      "targetRole": "options",
+      "skillsCore": [
+        "code-mode",
+        "research"
+      ],
+      "skillsConditional": [
+        "finding-your-unknowns",
+        "diagnose",
+        "x-post-fetch",
+        "qmd"
+      ]
+    },
+    "scout": {
+      "no": 6,
+      "role": "research",
+      "access": "read",
+      "exec": true,
+      "isolation": "shared",
+      "maxRounds": null,
+      "independence": "parallel-dual-subscription",
+      "parallelTargetRoles": [
+        "scout_claude",
+        "scout_antigravity"
+      ],
+      "skillsCore": [
+        "research",
+        "code-mode"
+      ],
+      "skillsConditional": [
+        "x-post-fetch",
+        "qmd",
+        "obsidian-vault",
+        "diagnose",
+        "claude-session-manager",
+        "codex-session-manager"
+      ]
+    },
+    "options": {
+      "no": 7,
+      "role": "design",
+      "access": "read",
+      "exec": true,
+      "isolation": "shared",
+      "maxRounds": null,
+      "independence": "cross-provider",
+      "targetRole": "options",
+      "skillsCore": [
+        "finding-your-unknowns",
+        "codebase-design"
+      ],
+      "skillsConditional": [
+        "domain-modeling",
+        "improve-codebase-architecture",
+        "prototype",
+        "agentic-security-review"
+      ]
+    }
+  },
+  "conditionalSkillTriggers": {
+    "agentic-security-review": [
+      "auth",
+      "permission",
+      "sandbox",
+      "secret",
+      "token",
+      "security",
+      "injection",
+      "trust",
+      "mcp",
+      "hook"
+    ],
+    "claude-session-manager": [
+      "claude session",
+      "claude code",
+      "transcript",
+      ".claude/projects"
+    ],
+    "codebase-design": [
+      "architecture",
+      "module",
+      "interface",
+      "seam",
+      "refactor",
+      "api",
+      "design",
+      "schema"
+    ],
+    "codex-session-manager": [
+      "codex session",
+      "codex log",
+      ".codex/sessions"
+    ],
+    "design-taste-frontend": [
+      "ui",
+      "frontend",
+      "landing",
+      "css",
+      "html",
+      "react",
+      "next",
+      "tailwind",
+      "page",
+      "hero",
+      "layout"
+    ],
+    "diagnose": [
+      "bug",
+      "broken",
+      "fail",
+      "error",
+      "crash",
+      "flaky",
+      "regression",
+      "debug",
+      "slow",
+      "latency"
+    ],
+    "domain-modeling": [
+      "domain",
+      "glossary",
+      "adr",
+      "terminology",
+      "entity",
+      "model",
+      "schema"
+    ],
+    "finding-your-unknowns": [
+      "unknown",
+      "spec",
+      "contract",
+      "scope",
+      "edge case"
+    ],
+    "improve-codebase-architecture": [
+      "deepen",
+      "consolidate",
+      "coupling",
+      "architecture",
+      "refactor",
+      "testable"
+    ],
+    "obsidian-vault": [
+      "obsidian",
+      "vault",
+      "wikilink",
+      "note"
+    ],
+    "pr": [
+      "pull request",
+      "pr body",
+      "pr description"
+    ],
+    "prototype": [
+      "prototype",
+      "spike",
+      "experiment",
+      "sanity-check",
+      "throwaway"
+    ],
+    "qmd": [
+      "qmd",
+      "wiki",
+      "markdown",
+      "indexed notes"
+    ],
+    "t3-workflows": [
+      "workflow",
+      ".t3/workflows",
+      "t3_workflow",
+      "durable",
+      "effect/workflow"
+    ],
+    "writing-for-agents": [
+      "skill.md",
+      "agents.md",
+      "claude.md",
+      "prompt",
+      "agent instruction",
+      "scene"
+    ],
+    "x-post-fetch": [
+      "x.com",
+      "twitter.com",
+      "fxtwitter",
+      "vxtwitter",
+      "tweet",
+      "x post"
+    ]
+  }
+}

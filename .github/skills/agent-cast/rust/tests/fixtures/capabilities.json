@@ -1,0 +1,258 @@
+{
+  "providers": [
+    {
+      "providerInstanceId": "claudeAgent",
+      "canRunChildTask": true,
+      "models": [
+        {
+          "id": "claude-opus-5-6",
+          "options": [
+            {
+              "id": "effort",
+              "values": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "claude-sonnet-5-6",
+          "options": [
+            {
+              "id": "effort",
+              "values": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "claude-opus-5-5",
+          "options": [
+            {
+              "id": "effort",
+              "values": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "options": [
+            {
+              "id": "effort",
+              "values": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "claude-fable-5-2",
+          "options": [
+            {
+              "id": "effort",
+              "values": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "options": [
+            {
+              "id": "effort",
+              "values": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "providerInstanceId": "codex",
+      "canRunChildTask": true,
+      "models": [
+        {
+          "id": "gpt-6.3-astra",
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "values": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "gpt-6.2-astra",
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "values": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "gpt-6.2-sol",
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "values": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "gpt-6-luna",
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "values": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "providerInstanceId": "antigravity",
+      "canRunChildTask": true,
+      "models": [
+        {
+          "id": "gemini-4-neon",
+          "options": [
+            {
+              "id": "thought_level",
+              "values": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "gemini-4-carbon",
+          "options": [
+            {
+              "id": "thought_level",
+              "values": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "gemini-helium",
+          "options": [
+            {
+              "id": "thought_level",
+              "values": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "gemini-4-hydrogen",
+          "options": [
+            {
+              "id": "thought_level",
+              "values": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "gemini-pro-orchestrator-neon",
+          "options": []
+        },
+        {
+          "id": "gemini-pro-orchestrator",
+          "options": []
+        },
+        {
+          "id": "claude-opus-5-5",
+          "options": [
+            {
+              "id": "thought_level",
+              "values": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "options": [
+            {
+              "id": "thought_level",
+              "values": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
