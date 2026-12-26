@@ -53,7 +53,7 @@ Never start `claude`, `codex`, `agy` or any other agent CLI from the shell. Neve
    - `scenes.<scene>`: the target to dispatch (`providerInstanceId`, `model`, `options`). `scout` has two. `roles` holds the roles without a scene, such as `astra_deep`.
    - `errors`: `ok` is false. Show the text to the user as it is: it names the line or role and the valid choices. A mistake in the file itself leaves `roles` and `scenes` empty: dispatch nothing until it is fixed. A provider, model or effort that T3 does not offer puts an `error` on that role's targets only: the others still run. Never use another model or provider instead.
    - An error that says T3's list could not be read: save the `orchestrator_capabilities` answer as a JSON file and run `resolve` again with `--capabilities <file>`.
-   - `warnings`: show them once in plain words. A warning that ends with "following roles.yaml" is the user's own choice: go on. One that ends with "ask the user" needs their answer first (G1).
+   - `warnings`: show them once in plain words. A warning that ends with "following roles.yaml" or "following defaults.md" is the user's own choice: go on. One that ends with "ask the user" needs their answer first (G1).
 
    Precedence: a model the user names in chat > a `provider/model` pin in `~/.config/agent-cast/defaults.md` > `~/.config/agent-cast/roles.yaml` > `roles.example.yaml`.
 

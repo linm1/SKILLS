@@ -13,11 +13,14 @@ pub fn independence(
     casting: &Casting,
     roles: &BTreeMap<String, Target>,
     customised: &BTreeSet<String>,
+    pinned: &BTreeSet<String>,
     lead_flag: Option<&Lead>,
 ) -> Vec<String> {
     let mut out = Vec::new();
     let mut warn = |message: String, names: &[&str]| {
-        let source = if names.iter().any(|n| customised.contains(*n)) {
+        let source = if names.iter().any(|n| pinned.contains(*n)) {
+            "following defaults.md"
+        } else if names.iter().any(|n| customised.contains(*n)) {
             "following roles.yaml"
         } else {
             "skill default: ask the user before using it"

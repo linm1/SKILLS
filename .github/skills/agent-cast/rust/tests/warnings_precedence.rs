@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 const DEFAULT: &str = "skill default: ask the user before using it";
 const CUSTOM: &str = "following roles.yaml";
+const PINNED: &str = "following defaults.md";
 
 fn boxed() -> Sandbox {
     let sandbox = Sandbox::new();
@@ -260,4 +261,49 @@ fn a_lead_set_in_roles_yaml_drives_the_pin_check() {
     );
     let r = resolve("plan: claudeAgent/claude-opus-5-6\n");
     assert_eq!(r["scenes"]["plan"]["model"], "claude-opus-5-6", "{r}");
+}
+
+/// `resolve` with this roles.yaml and this defaults.md.
+fn pinned(roles: &str, pins: &str) -> Value {
+    let sandbox = boxed();
+    let roles = sandbox.write("roles.yaml", roles);
+    let pins = sandbox.write("pins.md", pins);
+    sandbox
+        .run(&["resolve", "--roles", &roles, "--defaults", &pins])
+        .json()
+}
+
+#[test]
+fn a_pin_that_weakens_a_rule_warns() {
+    let r = pinned("", "work: codex/gpt-6.2-sol\n");
+    warned(
+        &r,
+        "role \"reviewer\" is on codex, the same provider as role \"worker\"",
+        PINNED,
+    );
+    let r = pinned("", "work: claudeAgent/claude-opus-5-6\n");
+    warned(
+        &r,
+        "roles \"worker\" and \"lead\" use the same claudeAgent model (claude-opus-5-6)",
+        PINNED,
+    );
+}
+
+#[test]
+fn a_pin_that_restores_a_rule_ends_the_warning() {
+    let roles = "worker: { provider: openai, model: gpt-sol }\n";
+    warned(&pinned(roles, ""), "role \"reviewer\" is on codex", CUSTOM);
+    let warnings = joined(&pinned(roles, "work: claudeAgent/claude-sonnet-5-6\n")["warnings"]);
+    assert!(!warnings.contains("same provider"), "{warnings}");
+}
+
+#[test]
+fn a_pin_on_one_of_two_scenes_does_not_hide_the_other() {
+    let roles = "options: { provider: anthropic, model: claude-sonnet }\n";
+    let pin = "ask: codex/gpt-6.2-sol\n";
+    let needle = "role \"options\" is on claudeAgent, the same provider as the lead";
+    warned(&pinned(roles, pin), needle, CUSTOM);
+    let both = pinned(roles, &format!("{pin}options: codex/gpt-6.2-sol\n"));
+    let warnings = joined(&both["warnings"]);
+    assert!(!warnings.contains(needle), "{warnings}");
 }

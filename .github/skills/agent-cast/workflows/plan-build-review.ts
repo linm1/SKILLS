@@ -1250,7 +1250,7 @@ function buildReviewBrief(
     "- Do NOT edit any files or make commits. Review only.",
     `- ${checkoutGuidance(build, isWorktree, snapshot)}`,
     "- Verify actual code, edge cases, invariants, error handling, tests, and any subtle regressions.",
-    "- Run read-only checks/tests if helpful to verify claims, without modifying tracked files.",
+    "- Read files and use read-only commands only. Do NOT run the project's code, scripts or tests; judge the reported verification checks instead.",
     "- Only report real, actionable issues with exact file paths. Avoid style bikeshedding.",
     "- Return `verdict: \"approved\"` if there are no P0/P1/P2 defects that must be fixed (P3 nits alone should not block approval).",
     "- Return `verdict: \"changes_requested\"` if concrete fixes are needed.",

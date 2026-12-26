@@ -259,6 +259,48 @@ fn check_targets(casting: &Casting) -> Result<(), String> {
     Ok(())
 }
 
+/// What each role runs as once the pins of defaults.md apply, and the roles that a pin changed.
+/// A role that some scene still uses as written stays as written.
+fn dispatched(
+    casting: &Casting,
+    roles: &Roles,
+    scenes: &Map<String, Value>,
+) -> (BTreeMap<String, Target>, BTreeSet<String>) {
+    let mut used: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+    for (name, scene) in entries(&casting.0["scenes"]) {
+        let parallel = strings(&scene["parallelTargetRoles"]);
+        if parallel.is_empty() {
+            let role = text(scene, "targetRole");
+            used.entry(role).or_default().push(&scenes[name]);
+        }
+        for (i, role) in parallel.into_iter().enumerate() {
+            used.entry(role).or_default().push(&scenes[name][i]);
+        }
+    }
+    let (mut working, mut pinned) = (BTreeMap::new(), BTreeSet::new());
+    for (name, resolved) in &roles.resolved {
+        let written = role::to_json(resolved);
+        let target = match used.get(name.as_str()) {
+            Some(targets) if !targets.contains(&&written) => {
+                pinned.insert(name.clone());
+                targets
+                    .iter()
+                    .find(|t| t["error"].is_null())
+                    .map(|t| Target {
+                        provider: text(t, "providerInstanceId").into(),
+                        model: text(t, "model").into(),
+                        options: options_of(&t["options"]),
+                    })
+            }
+            _ => resolved.as_ref().ok().cloned(),
+        };
+        if let Some(target) = target {
+            working.insert(name.clone(), target);
+        }
+    }
+    (working, pinned)
+}
+
 pub struct Args<'a> {
     pub capabilities: Option<&'a str>,
     pub roles: Option<&'a str>,
@@ -321,17 +363,14 @@ fn resolve(args: &Args, paths: &Paths) -> Result<Report, Vec<String>> {
     let out_scenes: Map<String, Value> = entries(&casting.0["scenes"])
         .map(|(name, scene)| (name.clone(), scenes.scene(name, scene, pins.get(name))))
         .collect();
-    let working: BTreeMap<String, Target> = roles
-        .resolved
-        .iter()
-        .filter_map(|(name, r)| Some((name.clone(), r.as_ref().ok()?.clone())))
-        .collect();
+    let (working, pinned_roles) = dispatched(&casting, &roles, &out_scenes);
     let mut warnings = roles.warnings.clone();
     warnings.append(&mut scenes.warnings);
     warnings.extend(independence(
         &casting,
         &working,
         &roles.customised,
+        &pinned_roles,
         lead.as_ref(),
     ));
     let mut errors = roles.errors.clone();

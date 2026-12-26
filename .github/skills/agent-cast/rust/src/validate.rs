@@ -463,6 +463,7 @@ fn models(args: &Args, paths: &Paths, casting: &Casting, report: &mut Report) {
         casting,
         &working,
         &roles.customised,
+        &BTreeSet::new(),
         None,
     ));
     let show = |r: &Resolved| {
