@@ -77,7 +77,7 @@ fixtures="$package/rust/tests/fixtures"
 full_path=$PATH
 if [ "$windows" ]; then
   system32="$(cygpath -u "$SYSTEMROOT")/System32"
-  PATH="/usr/bin:/mingw64/bin:$system32:$system32/WindowsPowerShell/v1.0"
+  PATH="/usr/bin:$(dirname "$(command -v git)"):$system32:$system32/WindowsPowerShell/v1.0"
 else
   PATH=/usr/bin:/bin
 fi
