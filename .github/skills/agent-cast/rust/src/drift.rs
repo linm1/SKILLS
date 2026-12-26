@@ -1,6 +1,6 @@
 //! What runs must be what the skill ships: a difference stops every dispatch.
 
-use crate::install::same_place;
+use crate::install::{link_dirs, same_place};
 use crate::Paths;
 use std::fs;
 use std::path::Path;
@@ -57,8 +57,24 @@ pub fn program(root: &Path) -> Option<String> {
 /// Only for the installed skill; a checkout is free to differ. A workflow that is not installed
 /// cannot run, so only `validate` reports it.
 pub fn installed(root: &Path, paths: &Paths) -> Vec<String> {
-    if !same_place(root, &paths.skill()) {
-        return Vec::new();
+    let skill = paths.skill();
+    if !same_place(root, &skill) {
+        let copy = link_dirs(&paths.home)
+            .iter()
+            .any(|dir| same_place(root, &dir.join("agent-cast")));
+        // Running install from the copy would put the copy over the installed skill.
+        let from = if skill.exists() { &skill } else { root };
+        return copy
+            .then(|| {
+                format!(
+                    "{} is a separate copy, not a link to {}: run the install script in {}",
+                    root.display(),
+                    skill.display(),
+                    from.display()
+                )
+            })
+            .into_iter()
+            .collect();
     }
     let mut found: Vec<String> = program(root).into_iter().collect();
     for name in WORKFLOWS {

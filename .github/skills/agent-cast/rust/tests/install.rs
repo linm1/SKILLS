@@ -207,6 +207,35 @@ fn a_changed_workflow_stops_resolve_until_it_is_updated() {
 }
 
 #[test]
+fn a_separate_copy_of_the_skill_does_not_run() {
+    let home = Home::new();
+    home.install();
+    let resolve = |exe: &Path| {
+        output(
+            home.sandbox
+                .command(exe)
+                .arg("resolve")
+                .env("USERPROFILE", &home.home)
+                .env("HOME", &home.home),
+        )
+    };
+    let entry = home.at(".claude/skills/agent-cast");
+    assert!(!resolve(&entry.join("bin").join(EXE))
+        .stdout
+        .contains("separate copy"));
+    fs::rename(&entry, home.at("old link")).unwrap();
+    fs::create_dir_all(entry.join("bin")).unwrap();
+    for file in ["casting.json", "roles.example.yaml"] {
+        fs::copy(home.sandbox.root().join(file), entry.join(file)).unwrap();
+    }
+    fs::copy(home.sandbox.exe(), entry.join("bin").join(EXE)).unwrap();
+    let out = resolve(&entry.join("bin").join(EXE));
+    assert_eq!(out.code, 1);
+    assert_eq!(out.json()["roles"], serde_json::json!({}));
+    assert!(out.stdout.contains("separate copy"), "{}", out.stdout);
+}
+
+#[test]
 fn a_program_built_from_other_source_is_not_installed() {
     let home = Home::new();
     home.sandbox.write("agent-cast/rust/src/main.rs", "other");
