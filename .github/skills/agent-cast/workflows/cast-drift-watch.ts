@@ -393,11 +393,11 @@ async function runRepair(): Promise<{ ok: boolean; output: string }> {
   return { ok: res.ok, output: (res.ok ? res.stdout : res.stderr || res.stdout).trim().slice(0, 1000) };
 }
 
-// Install refuses to run on the first, and only T3 Code itself fixes the second.
+// Install refuses to run with an old program, and changes neither T3's model list nor roles.yaml.
 function onlyUserCanFix(errors: readonly string[]): string | undefined {
   const oldProgram = errors.find((e) => e.includes("was not built from the source"));
-  const onlyNoModelList = errors.every((e) => e.startsWith("No local T3 model list found"));
-  return oldProgram ?? (onlyNoModelList ? errors[0] : undefined);
+  const byHand = errors.every((e) => e.startsWith("No local T3 model list found") || e.startsWith("roles.yaml line "));
+  return oldProgram ?? (byHand ? errors[0] : undefined);
 }
 
 export default workflow(

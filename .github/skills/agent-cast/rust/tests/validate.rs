@@ -347,10 +347,23 @@ fn the_drift_watch_knows_the_errors_that_install_cannot_repair() {
     let watch = fs::read_to_string(bundle().join("workflows/cast-drift-watch.ts")).unwrap();
     let sandbox = clean();
     fs::remove_dir_all(sandbox.path("home/.t3/caches")).unwrap();
-    let no_list = "No local T3 model list found";
+    // As installed: every line of roles.yaml names a family, which needs T3's list.
+    let cast = fs::read_to_string(bundle().join("roles.example.yaml")).unwrap();
+    sandbox.write("home/.config/agent-cast/roles.yaml", &cast);
     let (_, r) = validate(&sandbox, &[]);
-    assert!(text(&r["errors"][0]).starts_with(no_list), "{r}");
-    assert!(watch.contains(&format!("startsWith(\"{no_list}\")")));
+    let errors: Vec<&str> = r["errors"].as_array().unwrap().iter().map(text).collect();
+    let by_hand = ["No local T3 model list found", "roles.yaml line "];
+    assert!(errors[0].starts_with(by_hand[0]), "{r}");
+    assert!(errors.len() > 1, "{r}");
+    for error in errors {
+        assert!(by_hand.iter().any(|b| error.starts_with(b)), "{error}");
+    }
+    for start in by_hand {
+        assert!(
+            watch.contains(&format!("startsWith(\"{start}\")")),
+            "{start}"
+        );
+    }
 
     let sandbox = clean();
     let installed = sandbox.path("home/.agents/skills/agent-cast");
