@@ -52,6 +52,7 @@ Never start `claude`, `codex`, `agy` or any other agent CLI from the shell. Neve
    The built program needs nothing else installed. It reads T3's model list, `roles.yaml`, `defaults.md` and the skill's defaults and prints JSON:
    - `scenes.<scene>`: the target to dispatch (`providerInstanceId`, `model`, `options`). `scout` has two. `roles` holds the roles without a scene, such as `astra_deep`.
    - `errors`: `ok` is false. Show the text to the user as it is: it names the line or role and the valid choices. A mistake in the file itself leaves `roles` and `scenes` empty: dispatch nothing until it is fixed. A provider, model or effort that T3 does not offer puts an `error` on that role's targets only: the others still run. Never use another model or provider instead.
+   - An error that says "is not the skill's version", "not built from the source" or "is a separate copy" is drift: dispatch nothing. Show it, ask the user, then run the command it names and resolve again. Never resolve by hand to get around it.
    - An error that says T3's list could not be read: save the `orchestrator_capabilities` answer as a JSON file and run `resolve` again with `--capabilities <file>`.
    - `warnings`: show them once in plain words. A warning that ends with "following roles.yaml" or "following defaults.md" is the user's own choice: go on. One that ends with "ask the user" needs their answer first (G1).
 

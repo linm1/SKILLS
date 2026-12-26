@@ -21,7 +21,9 @@ impl Home {
         sandbox.write("agent-cast/SKILL.md", "version 1");
         sandbox.write("agent-cast/rust/Cargo.toml", "kept");
         sandbox.write("agent-cast/rust/target/junk.bin", "left out");
-        sandbox.write("agent-cast/workflows/plan-build-review.ts", WORKFLOW);
+        for name in ["plan-build-review", "harness-audit", "cast-drift-watch"] {
+            sandbox.write(&format!("agent-cast/workflows/{name}.ts"), WORKFLOW);
+        }
         fs::copy(
             bundle().join("roles.example.yaml"),
             sandbox.root().join("roles.example.yaml"),
@@ -153,6 +155,134 @@ fn a_different_workflow_of_the_user_is_kept_and_named() {
         .join("workflows")
         .join("plan-build-review.ts");
     assert!(line.contains(shipped.to_str().unwrap()), "{line}");
+}
+
+#[test]
+fn a_changed_workflow_stops_resolve_until_it_is_updated() {
+    let home = Home::new();
+    home.install();
+    let exe = home.at(".agents/skills/agent-cast/bin").join(EXE);
+    let run = |args: &[&str]| {
+        output(
+            home.sandbox
+                .command(&exe)
+                .args(args)
+                .env("USERPROFILE", &home.home)
+                .env("HOME", &home.home)
+                .env_remove("T3CODE_HOME"),
+        )
+    };
+    let refused = |out: &Out, name: &str| {
+        let json = out.json();
+        out.code == 1
+            && json["roles"] == serde_json::json!({})
+            && json["errors"].to_string().contains(name)
+            && json["errors"].to_string().contains("--update-workflows")
+    };
+    for name in [
+        "plan-build-review.ts",
+        "harness-audit.ts",
+        "cast-drift-watch.ts",
+    ] {
+        let live = format!(".t3/workflows/{name}");
+        assert!(!run(&["resolve"]).stdout.contains("--update-workflows"));
+        // Only line endings differ: no drift.
+        home.put(&live, &WORKFLOW.replace('\n', "\r\n"));
+        assert!(!run(&["resolve"]).stdout.contains("--update-workflows"));
+        home.put(&live, "mine\n");
+        assert!(refused(&run(&["resolve"]), name), "{name}");
+        let before = home.entries(".config/agent-cast/backups").len();
+        assert_eq!(run(&["install"]).code, 0);
+        assert_eq!(home.read(&live), "mine\n");
+        assert_eq!(run(&["install", "--update-workflows"]).code, 0);
+        assert_eq!(home.read(&live), WORKFLOW);
+        let backups = home.entries(".config/agent-cast/backups");
+        assert_eq!(backups.len(), before + 1, "{backups:?}");
+        assert!(backups.iter().any(|b| {
+            let kept = home.at(&format!(".config/agent-cast/backups/{b}/{name}"));
+            fs::read_to_string(kept).is_ok_and(|text| text == "mine\n")
+        }));
+    }
+    assert_eq!(home.entries(".t3/workflows").len(), 3, "no temp file left");
+}
+
+#[test]
+fn a_separate_copy_of_the_skill_does_not_run() {
+    let home = Home::new();
+    home.install();
+    let resolve = |exe: &Path| {
+        output(
+            home.sandbox
+                .command(exe)
+                .arg("resolve")
+                .env("USERPROFILE", &home.home)
+                .env("HOME", &home.home),
+        )
+    };
+    let entry = home.at(".claude/skills/agent-cast");
+    assert!(!resolve(&entry.join("bin").join(EXE))
+        .stdout
+        .contains("separate copy"));
+    fs::rename(&entry, home.at("old link")).unwrap();
+    fs::create_dir_all(entry.join("bin")).unwrap();
+    for file in ["casting.json", "roles.example.yaml"] {
+        fs::copy(home.sandbox.root().join(file), entry.join(file)).unwrap();
+    }
+    fs::copy(home.sandbox.exe(), entry.join("bin").join(EXE)).unwrap();
+    let out = resolve(&entry.join("bin").join(EXE));
+    assert_eq!(out.code, 1);
+    assert_eq!(out.json()["roles"], serde_json::json!({}));
+    assert!(out.stdout.contains("separate copy"), "{}", out.stdout);
+}
+
+#[test]
+fn a_program_built_from_other_source_is_not_installed() {
+    let home = Home::new();
+    home.sandbox.write("agent-cast/rust/src/main.rs", "other");
+    let out = home.run(&home.sandbox.exe());
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr.contains("not built from the source"),
+        "{}",
+        out.stderr
+    );
+    assert!(!home.at(".agents").exists());
+}
+
+#[test]
+fn a_program_older_than_the_installed_source_stops_resolve() {
+    let home = Home::new();
+    home.install();
+    home.put(".agents/skills/agent-cast/rust/src/main.rs", "newer");
+    let out = output(
+        home.sandbox
+            .command(&home.at(".agents/skills/agent-cast/bin").join(EXE))
+            .arg("resolve")
+            .env("USERPROFILE", &home.home)
+            .env("HOME", &home.home),
+    );
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stdout.contains("not built from the source"),
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
+fn the_workflows_go_where_t3code_workflows_says() {
+    let home = Home::new();
+    let folder = home.sandbox.path("flows");
+    let out = output(
+        home.sandbox
+            .command(&home.sandbox.exe())
+            .arg("install")
+            .env("USERPROFILE", &home.home)
+            .env("HOME", &home.home)
+            .env("T3CODE_WORKFLOWS", &folder),
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 3);
 }
 
 #[test]

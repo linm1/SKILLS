@@ -40,11 +40,11 @@ use_home() {
   export HOME USERPROFILE T3CODE_HOME
 }
 
-run_install() { # <skill folder>
+run_install() { # <skill folder> [installer flag]
   if [ "$windows" ]; then
-    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$1/install.ps1")"
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$1/install.ps1")" "${@:2}"
   else
-    sh "$1/install.sh"
+    sh "$1/install.sh" "${@:2}"
   fi
 }
 
@@ -118,7 +118,9 @@ workflow="$home/.t3/workflows/plan-build-review.ts"
 [ -x "$program" ] || fail "no program at $program"
 cmp "$program" "$package/bin/$name"
 cmp "$roles" "$package/roles.example.yaml"
-cmp "$workflow" "$package/workflows/plan-build-review.ts"
+for flow in plan-build-review harness-audit cast-drift-watch; do
+  cmp "$home/.t3/workflows/$flow.ts" "$package/workflows/$flow.ts"
+done
 for dir in "$home/.claude/skills" "$home/.gemini/config/skills"; do
   for linked in agent-cast $stubs; do
     [ "$dir/$linked/SKILL.md" -ef "$home/.agents/skills/$linked/SKILL.md" ] || fail "no link $dir/$linked"
@@ -160,6 +162,12 @@ cp "$workflow" "$work/workflow.mine"
 run_install "$package"
 cmp "$roles" "$work/roles.mine"
 cmp "$workflow" "$work/workflow.mine"
+# ... but nothing runs with a workflow that is not the skill's, until the user asks to replace it.
+if "$program" resolve >"$work/answer.json" 2>/dev/null; then fail "resolve ran with a changed workflow"; fi
+grep -qF -- '--update-workflows' "$work/answer.json" || { cat "$work/answer.json"; fail "no way out named"; }
+run_install "$package" --update-workflows
+cmp "$workflow" "$package/workflows/plan-build-review.ts"
+clean_json resolve
 
 # --- failures reach the caller ---
 mv "$roles" "${roles%.yaml}.yml"

@@ -14,4 +14,4 @@ if [ ! -f "$program" ]; then
   cd -- "$src/rust"
   cargo install --path . --root "$src" --locked --no-track
 fi
-exec "$program" install
+exec "$program" install "$@"

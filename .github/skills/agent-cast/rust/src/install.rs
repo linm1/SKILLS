@@ -1,6 +1,7 @@
 //! Copies the skill to ~/.agents/skills and links it (and every routed skill) for the other apps.
 
 use crate::casting::Casting;
+use crate::drift;
 use crate::resolve::present;
 use crate::Paths;
 use std::fs;
@@ -18,7 +19,7 @@ pub fn link_dirs(home: &Path) -> [PathBuf; 2] {
 }
 
 /// Only for comparing: the canonical form is not usable with `cmd`.
-fn same_place(a: &Path, b: &Path) -> bool {
+pub fn same_place(a: &Path, b: &Path) -> bool {
     matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
@@ -40,6 +41,25 @@ fn copy_tree(from: &Path, to: &Path, skip: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn backup_folder(backups: &Path) -> Result<PathBuf, String> {
+    let seconds = std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |d| d.as_secs());
+    let mut folder = backups.join(format!("install-{seconds}"));
+    let fail = |folder: &Path, e: io::Error| format!("cannot create {}: {e}", folder.display());
+    fs::create_dir_all(backups).map_err(|e| fail(backups, e))?;
+    let mut again = 1;
+    // Creating decides, not a look beforehand: another install may run at the same moment.
+    while let Err(e) = fs::create_dir(&folder) {
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            return Err(fail(&folder, e));
+        }
+        again += 1;
+        folder = backups.join(format!("install-{seconds}-{again}"));
+    }
+    Ok(folder)
+}
+
 /// Swaps the new copy in; the old version is kept under `backups`.
 fn replace(source: &Path, target: &Path, backups: &Path) -> Result<Vec<String>, String> {
     let fresh = target.with_file_name(format!("{NAME}.new-{}", std::process::id()));
@@ -57,17 +77,7 @@ fn replace(source: &Path, target: &Path, backups: &Path) -> Result<Vec<String>, 
     let mut done = Vec::new();
     let mut old = None;
     if fs::symlink_metadata(target).is_ok() {
-        let seconds = std::time::SystemTime::UNIX_EPOCH
-            .elapsed()
-            .map_or(0, |d| d.as_secs());
-        let mut folder = backups.join(format!("install-{seconds}"));
-        let mut again = 1;
-        while folder.exists() {
-            again += 1;
-            folder = backups.join(format!("install-{seconds}-{again}"));
-        }
-        fs::create_dir_all(&folder)
-            .map_err(|e| discard(format!("cannot create {}: {e}", folder.display())))?;
+        let folder = backup_folder(backups).map_err(discard)?;
         let kept = folder.join(NAME);
         fs::rename(target, &kept).map_err(|e| {
             let _ = fs::remove_dir(&folder);
@@ -199,7 +209,52 @@ fn create_from(source: &Path, file: &Path) -> io::Result<bool> {
     }
 }
 
-fn install(paths: &Paths) -> Result<(), String> {
+/// A different file is the user's: it is replaced only when they ask, and kept in `backups`.
+fn workflow(shipped: &Path, live: &Path, update: bool, backups: &Path) -> Result<(), String> {
+    let fail = |e: io::Error| format!("cannot install {}: {e}", live.display());
+    if create_from(shipped, live).map_err(fail)? {
+        println!("created {}", live.display());
+        return Ok(());
+    }
+    let (new, old) = (
+        fs::read(shipped).map_err(fail)?,
+        fs::read(live).map_err(fail)?,
+    );
+    let text = String::from_utf8_lossy;
+    if drift::same_text(&text(&new), &text(&old)) {
+        return Ok(());
+    }
+    if !update {
+        println!(
+            "kept your {}, which is not the skill's version ({}). agent-cast will not run until you replace it: agent-cast install --update-workflows",
+            live.display(),
+            shipped.display()
+        );
+        return Ok(());
+    }
+    let kept = backup_folder(backups)?.join(live.file_name().unwrap_or_default());
+    fs::copy(live, &kept).map_err(fail)?;
+    // T3 loads every .ts file here the moment it appears, so the new one is never half written.
+    let mut fresh = live.as_os_str().to_owned();
+    fresh.push(format!(".new-{}", std::process::id()));
+    fs::write(&fresh, &new)
+        .and_then(|()| fs::rename(&fresh, live))
+        .map_err(|e| {
+            let _ = fs::remove_file(&fresh);
+            fail(e)
+        })?;
+    println!(
+        "updated {} (old version kept at {})",
+        live.display(),
+        kept.display()
+    );
+    Ok(())
+}
+
+fn install(paths: &Paths, update_workflows: bool) -> Result<(), String> {
+    if let Some(message) = drift::program(&paths.root) {
+        return Err(message);
+    }
     let config = paths.config();
     let roles = config.join("roles.yaml");
     if !present(&roles) && present(&config.join("roles.yml")) {
@@ -211,7 +266,7 @@ fn install(paths: &Paths) -> Result<(), String> {
     let casting = Casting::load(&paths.root)?;
     let skills = paths.home.join(".agents").join("skills");
     fs::create_dir_all(&skills).map_err(|e| format!("cannot create {}: {e}", skills.display()))?;
-    let target = skills.join(NAME);
+    let target = paths.skill();
     if !same_place(&paths.root, &target) {
         for note in replace(&paths.root, &target, &config.join("backups"))? {
             println!("{note}");
@@ -246,22 +301,16 @@ fn install(paths: &Paths) -> Result<(), String> {
         }
     }
 
-    let shipped = target.join("workflows").join("plan-build-review.ts");
-    let workflow = paths.t3.join("workflows").join("plan-build-review.ts");
-    match create_from(&shipped, &workflow).and_then(|created| {
-        if created {
-            println!("created {}", workflow.display());
-        } else if fs::read(&workflow)? != fs::read(&shipped)? {
-            println!(
-                "kept your {}; the skill's version is {}",
-                workflow.display(),
-                shipped.display()
-            );
-        }
-        Ok(())
-    }) {
-        Ok(()) => {}
-        Err(e) => failed.push(format!("cannot install {}: {e}", workflow.display())),
+    for name in drift::WORKFLOWS {
+        failed.extend(
+            workflow(
+                &target.join("workflows").join(name),
+                &paths.workflows().join(name),
+                update_workflows,
+                &config.join("backups"),
+            )
+            .err(),
+        );
     }
     match create_from(&target.join("roles.example.yaml"), &roles) {
         Ok(true) => println!("created {} (edit it to choose models)", roles.display()),
@@ -276,12 +325,26 @@ fn install(paths: &Paths) -> Result<(), String> {
     }
 }
 
-pub fn command(paths: &Paths) -> i32 {
-    match install(paths) {
+pub fn command(paths: &Paths, update_workflows: bool) -> i32 {
+    match install(paths, update_workflows) {
         Ok(()) => 0,
         Err(message) => {
             eprintln!("ERROR: {message}");
             1
         }
     }
+}
+
+#[test]
+fn installs_at_the_same_moment_never_share_a_backup_folder() {
+    let backups = std::env::temp_dir().join(format!("acast-backups-{}", std::process::id()));
+    let folders: Vec<_> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| backup_folder(&backups).unwrap()))
+            .collect();
+        all.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    let different: std::collections::BTreeSet<_> = folders.iter().collect();
+    let _ = fs::remove_dir_all(&backups);
+    assert_eq!(different.len(), folders.len());
 }

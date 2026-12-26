@@ -5,7 +5,7 @@ use crate::catalog::{self, Catalog};
 use crate::role::{self, Resolved, Target};
 use crate::roles_file::{self, RolesFile};
 use crate::warnings::{independence, Lead};
-use crate::Paths;
+use crate::{drift, Paths};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
@@ -319,6 +319,10 @@ struct Report {
 /// correctly but cannot run is an error on that role only.
 fn resolve(args: &Args, paths: &Paths) -> Result<Report, Vec<String>> {
     let stop = |message: String| vec![message];
+    let drift = drift::installed(&paths.root, paths);
+    if !drift.is_empty() {
+        return Err(drift);
+    }
     let casting = Casting::load(&paths.root).map_err(stop)?;
     check_targets(&casting).map_err(stop)?;
     let catalog = match args.capabilities {

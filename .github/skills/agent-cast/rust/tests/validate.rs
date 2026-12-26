@@ -49,7 +49,6 @@ fn clean() -> Sandbox {
             );
         }
     }
-    skills.push("agent-cast".into());
     for skill in &skills {
         for dir in [".agents/skills", ".claude/skills", ".gemini/config/skills"] {
             sandbox.write(
@@ -58,18 +57,21 @@ fn clean() -> Sandbox {
             );
         }
     }
-    let main = fs::read_to_string(bundle().join("workflows").join("plan-build-review.ts"));
-    sandbox.write("home/.t3/workflows/plan-build-review.ts", &main.unwrap());
-    // The other two are not part of this repo: stubs that pass the version checks.
-    for (name, versions) in [("harness-audit", 3..=5), ("cast-drift-watch", 1..=2)] {
-        let newest = *versions.end();
-        let stub: String = versions
-            .map(|v| {
-                let export = if v == newest { "export default " } else { "" };
-                format!("{export}workflow(\"{name}\", {{ version: {v}, run() {{}} }});\n")
-            })
-            .collect();
-        sandbox.write(&format!("home/.t3/workflows/{name}.ts"), &stub);
+    let own = "---\nname: x\n---\n";
+    sandbox.write("home/.agents/skills/agent-cast/SKILL.md", own);
+    for dir in [".claude/skills", ".gemini/config/skills"] {
+        link(
+            &sandbox.path(&format!("home/{dir}/agent-cast")),
+            &sandbox.path("home/.agents/skills/agent-cast"),
+        );
+    }
+    for name in [
+        "plan-build-review.ts",
+        "harness-audit.ts",
+        "cast-drift-watch.ts",
+    ] {
+        let source = fs::read_to_string(bundle().join("workflows").join(name)).unwrap();
+        sandbox.write(&format!("home/.t3/workflows/{name}"), &source);
     }
     sandbox
 }
@@ -326,25 +328,85 @@ fn workflow_faults() {
     caught(&sandbox, "Missing workflow file");
     let elsewhere = sandbox.path("gone.ts");
     let (_, r) = validate(&sandbox, &["--workflow", elsewhere.to_str().unwrap()]);
-    assert_eq!(r["workflowsChecked"], 0);
+    assert_eq!(r["workflowsChecked"], 2);
 }
 
 #[test]
-fn the_two_workflows_not_in_this_repo_are_optional() {
+fn a_candidate_workflow_elsewhere_is_checked_with_the_installed_timers() {
     let sandbox = clean();
-    for file in ["harness-audit.ts", "cast-drift-watch.ts"] {
-        fs::remove_file(sandbox.path("home/.t3/workflows").join(file)).unwrap();
+    let source = fs::read_to_string(bundle().join("workflows/plan-build-review.ts")).unwrap();
+    let candidate = sandbox.write("candidate/plan-build-review.ts", &source);
+    let (code, r) = validate(&sandbox, &["--workflow", &candidate]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(r["workflowsChecked"], 3);
+}
+
+/// cast-drift-watch.ts finds these errors by their text and does not offer a repair for them.
+#[test]
+fn the_drift_watch_knows_the_errors_that_install_cannot_repair() {
+    let watch = fs::read_to_string(bundle().join("workflows/cast-drift-watch.ts")).unwrap();
+    let sandbox = clean();
+    fs::remove_dir_all(sandbox.path("home/.t3/caches")).unwrap();
+    // As installed: every line of roles.yaml names a family, which needs T3's list.
+    let cast = fs::read_to_string(bundle().join("roles.example.yaml")).unwrap();
+    sandbox.write("home/.config/agent-cast/roles.yaml", &cast);
+    let (_, r) = validate(&sandbox, &[]);
+    let errors: Vec<&str> = r["errors"].as_array().unwrap().iter().map(text).collect();
+    let by_hand = ["No local T3 model list found", "roles.yaml line "];
+    assert!(errors[0].starts_with(by_hand[0]), "{r}");
+    assert!(errors.len() > 1, "{r}");
+    for error in errors {
+        assert!(by_hand.iter().any(|b| error.starts_with(b)), "{error}");
     }
-    let (code, r) = validate(&sandbox, &[]);
-    assert_eq!((code, &r["errors"]), (0, &json!([])), "{r}");
-    assert_eq!(r["workflowsChecked"], 1);
-    let warnings = joined(&r["warnings"]);
-    assert!(warnings.contains("harness-audit.ts"), "{r}");
-    assert!(warnings.contains("cast-drift-watch.ts"), "{r}");
+    for start in by_hand {
+        assert!(
+            watch.contains(&format!("startsWith(\"{start}\")")),
+            "{start}"
+        );
+    }
+
+    let sandbox = clean();
+    let installed = sandbox.path("home/.agents/skills/agent-cast");
+    fs::create_dir_all(installed.join("rust/src")).unwrap();
+    let old_program = "was not built from the source";
+    for file in ["casting.json", "roles.example.yaml"] {
+        fs::copy(sandbox.root().join(file), installed.join(file)).unwrap();
+    }
+    let (_, r) = validate(&sandbox, &["--root", installed.to_str().unwrap()]);
+    assert!(joined(&r["errors"]).contains(old_program), "{r}");
+    assert!(watch.contains(&format!("includes(\"{old_program}\")")));
 }
 
 #[test]
-fn an_optional_workflow_that_cannot_be_read_is_an_error() {
+fn every_shipped_workflow_must_be_installed() {
+    for file in ["harness-audit.ts", "cast-drift-watch.ts"] {
+        let sandbox = clean();
+        fs::remove_file(sandbox.path("home/.t3/workflows").join(file)).unwrap();
+        caught(&sandbox, "Missing workflow file");
+    }
+}
+
+#[test]
+fn a_copy_that_differs_from_the_skill_it_should_link_to() {
+    let sandbox = clean();
+    sandbox.write("home/.claude/skills/tdd/SKILL.md", "---\nname: old\n---\n");
+    let (code, r) = validate(&sandbox, &[]);
+    assert_eq!(code, 0, "{r}");
+    assert!(joined(&r["warnings"]).contains("different copy"), "{r}");
+    // resolve refuses to run from any copy, so one with the same text is a fault too.
+    let copy = "home/.gemini/config/skills/agent-cast";
+    fs::remove_dir_all(sandbox.path(copy)).unwrap();
+    let own = sandbox.path("home/.agents/skills/agent-cast/SKILL.md");
+    let own = fs::read_to_string(own).unwrap();
+    sandbox.write(&format!("{copy}/SKILL.md"), &own);
+    caught(
+        &sandbox,
+        "agent-cast in .gemini/config/skills is a separate copy",
+    );
+}
+
+#[test]
+fn a_workflow_that_cannot_be_read_is_an_error() {
     for file in ["harness-audit.ts", "cast-drift-watch.ts"] {
         let sandbox = clean();
         let path = sandbox.path("home/.t3/workflows").join(file);
@@ -435,12 +497,8 @@ fn model_faults_show_the_line_to_edit() {
 
     fs::remove_dir_all(sandbox.path("home/.t3/caches")).unwrap();
     fs::remove_file(sandbox.path("home/.config/agent-cast/roles.yaml")).unwrap();
-    let (code, r) = validate(&sandbox, &[]);
-    assert_eq!(code, 0, "{r}");
-    assert!(
-        joined(&r["warnings"]).contains("only roles.yaml was checked"),
-        "{r}"
-    );
+    caught(&sandbox, "No local T3 model list found");
+    let (_, r) = validate(&sandbox, &[]);
     assert_eq!(r["capabilityTargetsChecked"], 0);
 }
 
@@ -448,7 +506,7 @@ fn model_faults_show_the_line_to_edit() {
 fn without_t3s_list_the_users_own_lines_are_still_checked() {
     let sandbox = clean();
     fs::remove_dir_all(sandbox.path("home/.t3/caches")).unwrap();
-    assert_eq!(validate(&sandbox, &[]).0, 0);
+    caught(&sandbox, "No local T3 model list found");
     sandbox.write(
         "home/.config/agent-cast/roles.yaml",
         "reviewer: { model: gpt-sol }\n",
