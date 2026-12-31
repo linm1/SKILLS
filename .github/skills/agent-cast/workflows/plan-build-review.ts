@@ -29,6 +29,9 @@
  *     anyway, and only passing checks can be approved.
  *   - Before the reviewers, a read-only scan lists removed, deleted or skipped tests, removed assertions and new
  *     warning suppressions in the whole change (`weakenedTests`). It is advice for the reviewers: no verdict.
+ *   - Every finding names its rule (a criterion id C1..Cn or a short name). A rule that reviewers raise again in a
+ *     later round (`repeatedRules`) makes the lead check the assumption behind the earlier fixes before the next
+ *     one (`premiseChecks`). No fix follows the last round, so with 2 rounds there is no such check.
  *   - Rounds used up without approval: nothing is asked. The run returns `status: "not_approved"` and
  *     `approved: false`; its title starts with "NOT APPROVED: ". T3 still shows it as completed: it ended.
  *
@@ -3240,6 +3243,164 @@ function formatWeakenedTests(scan: WeakenedTestsT): string[] {
   ];
 }
 
+// ── Findings by rule: report all, fix the class, notice a rule that fails again ─
+
+const ReviewFindingV9 = Schema.Struct({
+  severity: Schema.Literals(["P0", "P1", "P2", "P3"]),
+  /** The acceptance criterion it breaks, or a short stable name. */
+  rule: Schema.String,
+  file: Schema.String,
+  issue: Schema.String,
+  trigger: Schema.String,
+  expected: Schema.String,
+  actual: Schema.String,
+  otherPlaces: Schema.Array(Schema.String),
+  suggestedFix: Schema.String,
+});
+
+const CodeReviewResultV9 = Schema.Struct({
+  verdict: Schema.Literals(["approved", "changes_requested"]),
+  summary: Schema.String,
+  findings: Schema.Array(ReviewFindingV9),
+});
+
+const PremiseResult = Schema.Struct({
+  assumption: Schema.String,
+  holds: Schema.Boolean,
+  evidence: Schema.String,
+  instructions: Schema.String,
+});
+
+type FindingV9T = typeof ReviewFindingV9.Type;
+type ReviewV9T = typeof CodeReviewResultV9.Type;
+type PremiseT = typeof PremiseResult.Type;
+
+/** One name per rule: `C3: some text` is `c3`; otherwise case, spacing and punctuation do not count. */
+function ruleName(rule: string): string {
+  const text = rule.trim().toLowerCase();
+  const criterion = /^c\s*(\d+)(?![\p{L}\p{N}])/u.exec(text);
+  return criterion ? `c${criterion[1]}` : text.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
+}
+
+/** The findings that can block, by rule. A finding without a rule name is in none. */
+function byRule(findings: readonly FindingV9T[]): Map<string, FindingV9T[]> {
+  const rules = new Map<string, FindingV9T[]>();
+  for (const finding of findings) {
+    const name = finding.severity === "P3" ? "" : ruleName(finding.rule);
+    if (name) rules.set(name, [...(rules.get(name) ?? []), finding]);
+  }
+  return rules;
+}
+
+function formatFindingsV9(findings: readonly FindingV9T[]): string {
+  if (findings.length === 0) return "- (none)";
+  return findings
+    .map((f, i) =>
+      [
+        `${i + 1}. [${f.severity}] rule ${f.rule} | ${f.file}: ${f.issue}`,
+        `   Trigger: ${f.trigger}`,
+        `   Expected: ${f.expected}`,
+        `   Actual: ${f.actual}`,
+        `   Other places: ${f.otherPlaces.join(", ") || "none listed"}`,
+        `   Suggested fix: ${f.suggestedFix}`,
+      ].join("\n"),
+    )
+    .join("\n");
+}
+
+/** `applyChecks` for findings that carry a rule. Its own findings count for no repeat. */
+function applyChecksV9(review: ReviewV9T, checks: ChecksT): ReviewV9T {
+  const checked = applyChecks({ ...review, findings: [] }, checks);
+  const failures = checked.findings.map((f) => ({
+    ...f,
+    rule: "approved-checks",
+    trigger: "the workflow runs the approved checks",
+    expected: "they pass and leave the files as they are",
+    actual: f.issue,
+    otherPlaces: [],
+  }));
+  return { ...checked, findings: [...failures, ...review.findings] };
+}
+
+function findingRulesBlock(earlierRules: readonly string[]): string[] {
+  return [
+    "",
+    "Finding rules:",
+    "- Report every issue you can prove, not only the first. Merge issues with one root cause into one finding and list every place.",
+    "- `rule`: the id of the acceptance criterion it breaks (C1, C2, ...), or, when none fits, a short stable name. `trigger`: the input or situation. `expected` and `actual`: what should happen and what does. `otherPlaces`: every other place of the same kind, as file:line.",
+    ...(earlierRules.length > 0
+      ? [`- Rules raised in earlier rounds: ${earlierRules.join(", ")}. When the same rule fails again, use exactly that name.`]
+      : []),
+  ];
+}
+
+function buildPremiseBriefV9(
+  rules: readonly string[],
+  findings: readonly FindingV9T[],
+  criteria: readonly string[],
+  build: BuildT,
+  isWorktree: boolean,
+  snapshot: RepoSnapshotT,
+): string {
+  return [
+    `A review rule failed again after a fix: ${rules.join(", ")}. Before the builder patches it once more, check the idea behind the earlier fixes.`,
+    "Do NOT edit any files, and do not run the project's code. Read only.",
+    `- ${checkoutGuidance(build, isWorktree, snapshot)}`,
+    "1. `assumption`: write down what the earlier fixes shared.",
+    "2. `evidence`: test it against the code in that checkout.",
+    "3. `holds`: say whether it holds. `instructions`: what the builder should do now.",
+    ...formatSnapshotBlock(snapshot),
+    "",
+    "Acceptance Criteria:",
+    formatBullets(criteria, "none"),
+    "",
+    "Builder Summary:",
+    build.summary,
+    "",
+    "Findings on these rules, from every round so far:",
+    formatFindingsV9(findings),
+  ].join("\n");
+}
+
+function buildFixBriefV9(
+  review: ReviewV9T,
+  checks: ChecksT,
+  round: number,
+  remainingConsults: number,
+  premise: PremiseT | undefined,
+  snapshot: RepoSnapshotT,
+): string {
+  const consultHint =
+    remainingConsults > 0
+      ? `If a review finding exposes a complex architectural trade-off, you may pause with \`status: "consult_opus"\` (${remainingConsults} consult(s) remaining).`
+      : "No Opus consults remain; resolve the findings directly.";
+  return [
+    `Review Round ${round} ended with changes requested${checks.state === "failed" ? ", because the approved checks did not pass" : ""}.`,
+    "Verify each finding against the codebase, fix every real issue, re-run the verification suite, and submit `status: \"done\"`.",
+    "For each rule: first add a failing test for the whole class of the problem, where behaviour can be tested. Then fix every listed place and search for more of the same kind. Name the test and the places in `summary`.",
+    "If a finding is a false positive, explain why with concrete evidence in `summary`.",
+    consultHint,
+    BLOCKED_RULE,
+    ...formatChecks(checks, true),
+    ...formatSnapshotBlock(snapshot),
+    "",
+    "Review Summary:",
+    review.summary,
+    ...(premise
+      ? [
+          "",
+          "A rule failed again, so the lead checked the assumption behind the earlier fixes. Follow this:",
+          `Assumption: ${premise.assumption}`,
+          `It ${premise.holds ? "holds" : "does not hold"}: ${premise.evidence}`,
+          premise.instructions,
+        ]
+      : []),
+    "",
+    "Findings:",
+    formatFindingsV9(review.findings),
+  ].join("\n");
+}
+
 const WorkflowOutputV9 = Schema.Struct({
   ...WorkflowOutputV5.fields,
   status: Schema.Literals(["completed", "completed_unchecked", "not_approved"]),
@@ -3247,6 +3408,9 @@ const WorkflowOutputV9 = Schema.Struct({
   notApprovedReason: Schema.NullOr(Schema.String),
   checkRetries: Schema.Number,
   weakenedTests: WeakenedTests,
+  openFindings: Schema.Array(ReviewFindingV9),
+  repeatedRules: Schema.Array(Schema.String),
+  premiseChecks: Schema.Number,
 });
 
 function definePlanBuildReviewV9(version: number, reviewerOrder: readonly ReviewerId[]) {
@@ -3613,6 +3777,9 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         ? { type: "worktree" as const, baseRef: worktreeBaseRef, startFromOrigin: true }
         : { type: "root" as const };
 
+      // The plan is final: from here on the criteria have ids, which findings name as their rule.
+      const numberedPlan = { ...plan, acceptanceCriteria: plan.acceptanceCriteria.map((text, i) => `C${i + 1}: ${text}`) };
+
       const verificationSummary: VerificationT = {
         verdict: factCheck.verdict,
         summary: factCheck.summary,
@@ -3634,7 +3801,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
           ...(buildEnv ? { environment: buildEnv } : {}),
           title: `${models.sonnet.model} Build: ${shortTitle}`,
           brief: [
-            buildSonnetStartBrief(payload.task, plan, verificationSummary, maxConsults, repoSnapshot, useWorktree, approved.commands),
+            buildSonnetStartBrief(payload.task, numberedPlan, verificationSummary, maxConsults, repoSnapshot, useWorktree, approved.commands),
             ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
           ].join("\n"),
           returns: BuildStepResult,
@@ -3875,10 +4042,11 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
                 thread,
                 brief: [
                   buildReReviewBrief(build, checks, round, useWorktree, reviewSnapshot),
+                  ...findingRulesBlock([...raised.keys()]),
                   ...formatWeakenedTests(weakenedTests),
                   ...skillsBlock,
                 ].join("\n"),
-                returns: CodeReviewResult,
+                returns: CodeReviewResultV9,
                 timeout: "45 minutes",
               })
             : agent(name, {
@@ -3890,25 +4058,30 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
                 ...(reviewEnv ? { environment: reviewEnv } : {}),
                 title: `${model.model} Review #${round}: ${shortTitle}`,
                 brief: [
-                  buildReviewBrief(model.model, payload.task, plan, build, checks, round, useWorktree, reviewSnapshot),
+                  buildReviewBrief(model.model, payload.task, numberedPlan, build, checks, round, useWorktree, reviewSnapshot),
+                  ...findingRulesBlock([...raised.keys()]),
                   ...formatWeakenedTests(weakenedTests),
                   ...skillsBlock,
                 ].join("\n"),
-                returns: CodeReviewResult,
+                returns: CodeReviewResultV9,
                 timeout: "45 minutes",
               }),
         );
       };
 
       let reviewRounds = 0;
-      let review: ReviewT | undefined;
+      let review: ReviewV9T | undefined;
+      // The reviewers' own findings by rule, from the rounds done so far.
+      const raised = new Map<string, FindingV9T[]>();
+      const repeatedRules = new Set<string>();
+      let premiseChecks = 0;
       let checks: ChecksT | undefined;
       let deliveredDir = "";
       let reviewersObject = false;
       let checkRetries = 0;
       let weakenedTests = notScanned("No review round ran.");
 
-      const output = (finalReview: ReviewT, finalChecks: ChecksT, notApprovedReason: string | null = null) => ({
+      const output = (finalReview: ReviewV9T, finalChecks: ChecksT, notApprovedReason: string | null = null) => ({
         status: notApprovedReason ? "not_approved" : finalChecks.state === "passed" ? "completed" : "completed_unchecked",
         approved: notApprovedReason === null,
         notApprovedReason,
@@ -3927,6 +4100,8 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         checks: finalChecks,
         builderReportedChecks: build.checksRun,
         openFindings: finalReview.findings,
+        repeatedRules: [...repeatedRules],
+        premiseChecks,
         factCheckRounds,
         neonOptionsUsed,
         attachedSkillsCount: attachedSkillSet.size,
@@ -3983,21 +4158,48 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             checks = { ...roundChecks, state: "failed", reason: [roundChecks.reason, reason].filter(Boolean).join(" ") };
           }
         }
+        // mergeReviews keeps every field of a finding.
         const merged = mergeReviews(
           steps.map((stepResult, i) => ({ label: reviewerModels[reviewers[i]].model, review: stepResult.value })),
-        );
+        ) as ReviewV9T;
         reviewersObject = merged.verdict !== "approved";
-        review = applyChecks(merged, checks);
+        review = applyChecksV9(merged, checks);
+
+        const found = byRule(merged.findings);
+        const repeated = [...found.keys()].filter((rule) => raised.has(rule));
+        for (const [rule, findings] of found) raised.set(rule, [...(raised.get(rule) ?? []), ...findings]);
+        for (const rule of repeated) repeatedRules.add(rule);
 
         if (review.verdict === "approved") return output(review, checks);
 
         if (round < maxReviewRounds) {
+          let premise: PremiseT | undefined;
+          if (repeated.length > 0) {
+            premiseChecks += 1;
+            const premiseStep = yield* withinSub(
+              models.opus,
+              agent(`premise-opus-${round}`, {
+                thread: opusThread,
+                brief: buildPremiseBriefV9(
+                  repeated,
+                  repeated.flatMap((rule) => raised.get(rule) ?? []),
+                  numberedPlan.acceptanceCriteria,
+                  build,
+                  useWorktree,
+                  reviewSnapshot,
+                ),
+                returns: PremiseResult,
+                timeout: "30 minutes",
+              }),
+            );
+            premise = premiseStep.value;
+          }
           const fixStep = yield* withinSub(
             models.sonnet,
             agent(`build-fix-${round}`, {
               thread: sonnetThread,
               brief: [
-                buildSonnetFixBrief(review, checks, round, maxConsults - consultsUsed, reviewSnapshot),
+                buildFixBriefV9(review, checks, round, maxConsults - consultsUsed, premise, reviewSnapshot),
                 ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
               ].join("\n"),
               returns: BuildStepResult,

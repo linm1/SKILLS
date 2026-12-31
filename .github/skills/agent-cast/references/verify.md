@@ -53,6 +53,8 @@ Check that child threads appear under the parent's Subagents tab and no extra `c
 - [ ] **Approved checks**: a new line in `checks.txt` raises one question before any agent starts, and none in the next run. With a passing command a small run ends as `completed` and its result holds the exit code and the commit. With a failing one it never does. Without one it ends as `completed_unchecked` and names the lines to add.
 - [ ] **Failing check first**: after a hand-in with a failing approved command, the builder gets a `build-check-fix` step with the output before any reviewer starts, at most twice in a run; reviewers never see the output.
 - [ ] **Weakened tests**: a build that skips a test or adds a warning suppression shows it in `weakenedTests` and in every reviewer brief, and an approving review still ends the run as approved.
+- [ ] **Findings by rule**: each finding names a rule and lists the other places of its kind, and the fix brief asks for a failing test for the whole class first.
+- [ ] **Repeated rule**: with 3 rounds, a rule that comes back in round 2 raises a `premise-opus-2` step before `build-fix-2`, and its result is in that fix brief.
 - [ ] **Not approved**: a run whose review rounds are used up asks nothing, ends with `approved: false` and `status: "not_approved"`, and its title starts with `NOT APPROVED: `.
 - [ ] **Worktree build**: with `workspace: "worktree"` the result's `checks.workingDir` is the builder's own worktree.
 - [ ] **Blocked builder**: a task that cannot be done raises a question with the reason, and no reviewer starts.

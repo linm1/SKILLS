@@ -241,6 +241,7 @@ export class Run {
       "fact-check": () => ({ verdict: "approved", summary: "", factualMismatches: [], blockingIssues: [], suggestions: [], couldNotVerify: [] }),
       build: () => built(),
       review: () => approve,
+      premise: () => ({ assumption: "", holds: true, evidence: "", instructions: "" }),
     };
     this.answers = [];
     this.stored = {}; // T3 keeps this between runs
