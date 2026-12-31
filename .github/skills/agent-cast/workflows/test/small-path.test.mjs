@@ -147,6 +147,15 @@ test("files already changed before a build in the project folder do not count", 
   }
 });
 
+test("a file that was already changed counts when the builder changes it again, or undoes it", async () => {
+  for (const work of [(run) => run.write("code.txt", "three"), (run) => run.write("code.txt", "one")]) {
+    const run = new Run();
+    run.write("code.txt", "two");
+    run.agents.build = () => (files(4).forEach((name) => run.write(name, "x")), work(run), built());
+    assert.match((await run.go()).output.outgrewSmall, /5 files changed/);
+  }
+});
+
 test("in a worktree the files changed there count, not those of the project folder", async () => {
   const run = new Run({ workspace: "worktree" });
   files(9, "dirty").forEach((name) => run.write(name, "x"));

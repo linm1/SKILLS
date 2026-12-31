@@ -82,6 +82,32 @@ test("moved lines are not flagged, and copies count one for one", async () => {
   assert.equal((await twice.go()).output.weakenedTests.total, 1);
 });
 
+test("a test file that loses its test name is flagged, and one that keeps it is not", async () => {
+  const text = (name) => lines(`it("${name}", () => {`, `  expect(${name}).toBe(1);`, "});");
+  const run = runOn({ "test/a.test.mjs": text("a"), "tests/b.js": text("b"), "c.test.js": text("c") }, (r) => {
+    git(r.project, "mv", "test/a.test.mjs", "test/a.mjs");
+    git(r.project, "mv", "tests/b.js", "b.js");
+    git(r.project, "mv", "c.test.js", "d.test.js");
+  });
+  assert.deepEqual(found((await run.go()).output), [
+    "test file renamed | test/a.test.mjs | now test/a.mjs",
+    "test file renamed | tests/b.js | now b.js",
+  ]);
+});
+
+test("a code file that git treats as binary makes the scan partial", async () => {
+  for (const name of ["a.test.js", "a b.test.js"]) {
+    const run = runOn({ [name]: lines("expect(a).toBe(1);"), "picture.png": "a\0b" }, (r) => {
+      r.write(".gitattributes", "*.js -diff\n");
+      r.write(name, "");
+      r.write("picture.png", "a\0c");
+    });
+    const scan = (await run.go()).output.weakenedTests;
+    assert.equal(scan.state, "partial");
+    assert.ok(scan.reason.includes(name) && !scan.reason.includes("picture"), scan.reason);
+  }
+});
+
 test("the common forms of each language are seen, and ordinary code and documents are not", async () => {
   const before = {
     "plain.js": lines("expect(x).toBe(1);", "it(x);", "test(x);"),

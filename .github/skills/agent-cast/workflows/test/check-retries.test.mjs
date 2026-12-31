@@ -29,6 +29,7 @@ test("a failed check goes back to the builder before any reviewer sees the work"
   const brief = run.briefs["build-check-fix-1"];
   assert.match(brief, /exit code 1[^]*expected two/);
   assert.match(brief, /Do not weaken, skip or delete tests/);
+  assert.match(brief, /can hold secrets[^]*do not copy from it/);
   assert.match(brief, /must cover all of the work so far, with every explanation/);
   assert.doesNotMatch(brief, /review/i);
 });

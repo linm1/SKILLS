@@ -60,6 +60,18 @@ test("a rule that fails again makes the lead check the assumption before the nex
   assert.equal(output.premiseChecks, 1);
 });
 
+test("the lead does not judge a build that it cannot read", async () => {
+  for (const [where, checks] of [[{ buildEnvironment: "remote" }, 0], [{ environment: "remote" }, 1]]) {
+    const run = new Run();
+    Object.assign(run.payload, where, { maxReviewRounds: 3 });
+    reviews(run, changes(finding("C1")), changes(finding("C1")));
+    const { output } = await run.go();
+    assert.equal(output.premiseChecks, checks, JSON.stringify(where));
+    assert.deepEqual(output.repeatedRules, ["c1"]);
+    assert.ok(run.ran("build-fix-2").length === 1);
+  }
+});
+
 test("a criterion's id with its text is that criterion", async () => {
   const run = new Run();
   run.payload.maxReviewRounds = 3;

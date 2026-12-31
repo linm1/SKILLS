@@ -26,14 +26,16 @@
  * Version 9 is what a new run uses. Version 8 stays registered until its open runs end, and has none of this:
  *   - Approved checks that fail after a hand-in go back to the builder, with their output, before any reviewer
  *     runs: at most 2 such retries in a run, and they are not review rounds (`checkRetries`). Then reviewers run
- *     anyway, and only passing checks can be approved.
+ *     anyway. Nothing is approved while an approved command fails or could not run (another machine, no git).
  *   - Before the reviewers, a read-only scan lists removed, deleted or skipped tests, removed assertions and new
  *     warning suppressions in the whole change (`weakenedTests`). It is advice for the reviewers: no verdict.
  *   - Every finding names its rule (a criterion id C1..Cn or a short name). A rule that reviewers raise again in a
  *     later round (`repeatedRules`) makes the lead check the assumption behind the earlier fixes before the next
- *     one (`premiseChecks`). No fix follows the last round, so with 2 rounds there is no such check.
+ *     one (`premiseChecks`). No fix follows the last round, so with 2 rounds there is no such check, and none when
+ *     only the build is on another machine, where the lead cannot read it.
  *   - `depth: "small"` in the input takes a short path: the lead writes one short plan, with no scouts, options or
- *     synthesis, and only the lead, worker and reviewer models are needed. A plan that the lead judges not small, or
+ *     synthesis, and only the lead, worker and reviewer models are needed. A question from the builder still gets
+ *     options when that model is there. A plan that the lead judges not small, or
  *     that expects more than 4 files, is not built: the full path runs first, at least at "medium".
  *   - A small run, also one the scouts called small, whose change is more than 4 files gets the second reviewer and
  *     the review rounds of "large" (`maxReviewRounds` still wins). `outgrewSmall` says what happened.
@@ -3031,6 +3033,7 @@ function buildCheckFixBriefV9(checks: ChecksT, remainingConsults: number): strin
     "Do not weaken, skip or delete tests, and do not hide warnings, to get a pass. If a check cannot pass for a reason outside this task, submit `status: \"blocked\"`.",
     consultHint,
     BLOCKED_RULE,
+    "Your hand-in goes to other agents, and the output below can hold secrets: say in your own words what failed, and do not copy from it.",
     ...formatChecks(checks, true),
   ].join("\n");
 }
@@ -3063,6 +3066,7 @@ const SUPPRESSION = /eslint-disable|@ts-(ignore|expect-error|nocheck)\b|\bnoqa\b
 const WeakenedFlag = Schema.Struct({
   kind: Schema.Literals([
     "test file deleted",
+    "test file renamed",
     "test removed",
     "assertion removed",
     "test skipped or focused",
@@ -3082,7 +3086,9 @@ const WeakenedTests = Schema.Struct({
 type WeakenedFlagT = typeof WeakenedFlag.Type;
 type WeakenedTestsT = typeof WeakenedTests.Type;
 type ChangedLine = { file: string; text: string };
-type ChangedLines = { removed: ChangedLine[]; added: ChangedLine[]; deleted: string[] };
+type Rename = { from: string; to: string };
+/** `unread` are the files whose content git does not show. */
+type ChangedLines = { removed: ChangedLine[]; added: ChangedLine[]; deleted: string[]; renamed: Rename[]; unread: string[] };
 
 function notScanned(reason: string): WeakenedTestsT {
   return { state: "not_scanned", reason, total: 0, flags: [] };
@@ -3090,6 +3096,12 @@ function notScanned(reason: string): WeakenedTestsT {
 
 function isTestFile(file: string): boolean {
   return TEST_DIRECTORY.test(file) || TEST_FILE_NAME.test(file);
+}
+
+/** Under its new name a test runner can miss it, also when it stays in the test folder. */
+function losesTestName({ from, to }: Rename): boolean {
+  if (!CODE_FILE.test(from)) return false;
+  return (TEST_FILE_NAME.test(from) && !TEST_FILE_NAME.test(to)) || (isTestFile(from) && !isTestFile(to));
 }
 
 function matchesIn(line: ChangedLine, anywhere: RegExp, inTests: RegExp): boolean {
@@ -3119,7 +3131,7 @@ function unmatched(lines: readonly ChangedLine[], other: readonly ChangedLine[])
   });
 }
 
-function weakenedFlags({ removed, added, deleted }: ChangedLines): WeakenedFlagT[] {
+function weakenedFlags({ removed, added, deleted, renamed }: ChangedLines): WeakenedFlagT[] {
   const gone = new Set(unmatched(removed, added));
   const deletedTests = new Set(deleted.filter(isTestFile));
   const flags: WeakenedFlagT[] = [];
@@ -3132,13 +3144,18 @@ function weakenedFlags({ removed, added, deleted }: ChangedLines): WeakenedFlagT
     const telling = lines.filter((line) => lostKind(line) !== null);
     if ((telling.length > 0 ? telling : lines).some((line) => gone.has(line))) flag("test file deleted", file, "");
   }
+  for (const rename of renamed) if (losesTestName(rename)) flag("test file renamed", rename.from, `now ${rename.to}`);
   for (const line of gone) if (!deletedTests.has(line.file)) flag(lostKind(line), line.file, line.text);
   for (const line of unmatched(added, removed)) flag(gainedKind(line), line.file, line.text);
   return flags;
 }
 
+function unquoted(name: string): string {
+  return name.replace(/\t$/, "").replace(/^\x22|\x22$/g, "");
+}
+
 function diffPath(header: string): string {
-  return header.slice(4).replace(/\t$/, "").replace(/^\x22|\x22$/g, "").replace(/^[ab]\//, "");
+  return unquoted(header.slice(4)).replace(/^[ab]\//, "");
 }
 
 function addLine(lines: ChangedLine[], file: string, raw: string): void {
@@ -3147,11 +3164,12 @@ function addLine(lines: ChangedLine[], file: string, raw: string): void {
 }
 
 function parseDiff(diff: string): ChangedLines {
-  const changed: ChangedLines = { removed: [], added: [], deleted: [] };
+  const changed: ChangedLines = { removed: [], added: [], deleted: [], renamed: [], unread: [] };
   let inHeader = true;
   let isDeletion = false;
   let oldFile = "";
   let newFile = "";
+  let renamedFrom = "";
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
       inHeader = true;
@@ -3163,6 +3181,14 @@ function parseDiff(diff: string): ChangedLines {
       if (line.startsWith("+")) addLine(changed.added, newFile, line.slice(1));
     } else if (line.startsWith("deleted file mode")) {
       isDeletion = true;
+    } else if (line.startsWith("rename from ")) {
+      renamedFrom = unquoted(line.slice(12));
+    } else if (line.startsWith("rename to ")) {
+      changed.renamed.push({ from: renamedFrom, to: unquoted(line.slice(10)) });
+    } else if (line.startsWith("Binary files ")) {
+      const names = line.slice(13).replace(/ differ$/, "").split(" and ").map(unquoted);
+      const code = names.find((name) => CODE_FILE.test(name));
+      if (code) changed.unread.push(code.replace(/^[ab]\//, ""));
     } else if (line.startsWith("--- ")) {
       oldFile = diffPath(line);
       if (isDeletion && CODE_FILE.test(oldFile)) changed.deleted.push(oldFile);
@@ -3200,7 +3226,7 @@ async function scanWeakenedTests(dir: string, base: string): Promise<WeakenedTes
   };
   // Both lists are relative to the top of the repository only when git runs there.
   const top = (await read(dir, ["rev-parse", "--show-toplevel"])).stdout.trim();
-  // No external diff or textconv program: a repository can name any command for them.
+  // No external diff or textconv program. Clean filters set in git's configuration still run, as in every git diff.
   const diff = await read(top, [
     "diff",
     "--no-ext-diff",
@@ -3216,6 +3242,10 @@ async function scanWeakenedTests(dir: string, base: string): Promise<WeakenedTes
   const untracked = await read(top, ["ls-files", "-z", "--others", "--exclude-standard"]);
   const changed = parseDiff(diff.stdout);
   const gaps = diff.maxBufferHit || untracked.maxBufferHit ? ["the changes were too large to read whole"] : [];
+  if (changed.unread.length > 0) {
+    const named = changed.unread.slice(0, MAX_CHANGED_FILES).join(", ");
+    gaps.push(`git shows no content for ${changed.unread.length} code file(s), as if binary: ${named}`);
+  }
   gaps.push(...(await readUntracked(top, parseNullDelimitedPaths(untracked.stdout), changed)));
   const flags = weakenedFlags(changed);
   return {
@@ -3498,8 +3528,11 @@ function buildShortPlanBriefV9(task: string, skills: readonly string[], snapshot
   ].join("\n");
 }
 
-/** Every path that differs from `base`, committed or not, or null when git cannot tell. Uncapped, unlike a snapshot. */
-async function pathsChangedSince(dir: string, base: string): Promise<string[] | null> {
+const FilesSince = Schema.Array(Schema.Struct({ file: Schema.String, content: Schema.String }));
+type FilesSinceT = typeof FilesSince.Type;
+
+/** Every file that differs from `base`, committed or not, or null when git cannot tell. Uncapped, unlike a snapshot. */
+async function filesChangedSince(dir: string, base: string): Promise<FilesSinceT | null> {
   const read = (cwd: string, args: readonly string[]) => runGit(cwd, args, CHECK_GIT_TIMEOUT_MS, MAX_SCAN_BYTES);
   const top = await read(dir, ["rev-parse", "--show-toplevel"]);
   if (!base || !top.ok) return null;
@@ -3507,7 +3540,14 @@ async function pathsChangedSince(dir: string, base: string): Promise<string[] | 
   const tracked = await read(root, ["diff", "--name-only", "--no-relative", "-M", "-z", base]);
   const untracked = await read(root, ["ls-files", "-z", "--others", "--exclude-standard"]);
   if (!tracked.ok || !untracked.ok) return null;
-  return [...new Set([...parseNullDelimitedPaths(tracked.stdout), ...parseNullDelimitedPaths(untracked.stdout)])];
+  const names = new Set([...parseNullDelimitedPaths(tracked.stdout), ...parseNullDelimitedPaths(untracked.stdout)]);
+  return Promise.all([...names].map(async (file) => ({ file, content: await fileContentId(path.join(root, file)) })));
+}
+
+/** How many files differ between two such lists. */
+function countDifferences(before: FilesSinceT, after: FilesSinceT): number {
+  const state = (list: FilesSinceT) => ({ commit: "", files: new Map(list.map((f) => [f.file, f.content])) });
+  return changedFiles(state(before), state(after)).length;
 }
 
 const WorkflowOutputV9 = Schema.Struct({
@@ -3958,13 +3998,13 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       const reportedFiles = new Set<string>();
       const noteReported = () => build.changedFiles.forEach((file) => reportedFiles.add(file));
 
-      // In the project folder, what is changed now is not the builder's work.
+      // In the project folder, what is changed now is not the builder's work, unless the builder changes it again.
       const changedBefore =
         depth === "small" && !useWorktree && !buildEnv && repoSnapshot.isGitRepo
           ? yield* step(
               "files-before-build",
-              { returns: Schema.NullOr(Schema.Array(Schema.String)) },
-              Effect.promise(() => pathsChangedSince(repoSnapshot.targetDir, repoSnapshot.headSha)),
+              { returns: Schema.NullOr(FilesSince) },
+              Effect.promise(() => filesChangedSince(repoSnapshot.targetDir, repoSnapshot.headSha)),
             )
           : null;
 
@@ -4197,6 +4237,8 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
           }),
         );
 
+      const checksCouldNotRun = (result: ChecksT) => result.state === "not_run" && approved.commands.length > 0;
+
       const countChangedV9 = (round: number, snapshot: RepoSnapshotV5T) =>
         step(
           `changed-files-${round}`,
@@ -4204,10 +4246,8 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
           Effect.promise(async () => {
             const readable = !buildEnv && snapshot.checkoutVerified && snapshot.dirExists && snapshot.isGitRepo;
             if (!readable || (!useWorktree && changedBefore === null)) return null;
-            const now = await pathsChangedSince(snapshot.targetDir, snapshot.diffBase);
-            if (now === null) return null;
-            const before = new Set(changedBefore ?? []);
-            return now.filter((file) => !before.has(file)).length;
+            const now = await filesChangedSince(snapshot.targetDir, snapshot.diffBase);
+            return now && countDifferences(changedBefore ?? [], now);
           }),
         );
 
@@ -4396,11 +4436,16 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         for (const [rule, findings] of found) raised.set(rule, [...(raised.get(rule) ?? []), ...findings]);
         for (const rule of repeated) repeatedRules.add(rule);
 
-        if (review.verdict === "approved") return output(review, checks);
+        if (review.verdict === "approved") {
+          // Another round cannot make them run.
+          if (checksCouldNotRun(checks)) break;
+          return output(review, checks);
+        }
 
         if (round < maxReviewRounds) {
           let premise: PremiseT | undefined;
-          if (repeated.length > 0) {
+          // The lead's thread is in `defaultEnv`: from there it cannot read a build that is elsewhere.
+          if (repeated.length > 0 && buildEnv === defaultEnv) {
             premiseChecks += 1;
             const premiseStep = yield* withinSub(
               models.opus,
@@ -4444,6 +4489,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       // T3 shows this run as completed, so its title and a tag say what the result is.
       const unmet = [
         checks.state === "failed" ? "the approved checks do not pass" : "",
+        checksCouldNotRun(checks) ? "the approved checks could not run" : "",
         reviewersObject ? "reviewers still request changes" : "",
       ].filter(Boolean);
       yield* title(`NOT APPROVED: ${runTitle}`);
