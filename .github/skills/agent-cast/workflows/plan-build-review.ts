@@ -32,6 +32,11 @@
  *   - Every finding names its rule (a criterion id C1..Cn or a short name). A rule that reviewers raise again in a
  *     later round (`repeatedRules`) makes the lead check the assumption behind the earlier fixes before the next
  *     one (`premiseChecks`). No fix follows the last round, so with 2 rounds there is no such check.
+ *   - `depth: "small"` in the input takes a short path: the lead writes one short plan, with no scouts, options or
+ *     synthesis, and only the lead, worker and reviewer models are needed. A plan that the lead judges not small, or
+ *     that expects more than 4 files, is not built: the full path runs first, at least at "medium".
+ *   - A small run, also one the scouts called small, whose change is more than 4 files gets the second reviewer and
+ *     the review rounds of "large" (`maxReviewRounds` still wins). `outgrewSmall` says what happened.
  *   - Rounds used up without approval: nothing is asked. The run returns `status: "not_approved"` and
  *     `approved: false`; its title starts with "NOT APPROVED: ". T3 still shows it as completed: it ended.
  *
@@ -3401,6 +3406,104 @@ function buildFixBriefV9(
   ].join("\n");
 }
 
+// ── Short path for small jobs ──────────────────────────────────────────────────
+
+/** One or two files plus their tests and docs. */
+const SMALL_MAX_FILES = 4;
+
+const ShortPlanResult = Schema.Struct({
+  ...PlanResult.fields,
+  files: Schema.Array(Schema.String),
+  isSmall: Schema.Boolean,
+  notSmallReason: Schema.String,
+});
+
+// A short path run may be without the optional roles: it does not use them.
+const ResolvedModelsV9 = Schema.Struct({
+  ...ResolvedModelsV7.fields,
+  neon: Schema.optional(ModelRefV7),
+  neonOptions: Schema.optional(ModelRefV7),
+  scout: Schema.optional(ModelRefV7),
+  helium: Schema.optional(ModelRefV7),
+  factChecker: Schema.optional(ModelRefV7),
+});
+
+type ShortPlanT = typeof ShortPlanResult.Type;
+type ResolvedModelsV9T = typeof ResolvedModelsV9.Type;
+
+/** `modelsFromResolution` for the short path: it needs lead, worker and reviewer; the rest is taken if it is there. */
+function modelsForShortPath(
+  cast: ResolvedCastV7,
+  factCheckModel: "sol" | "astra63" | undefined,
+  needsFactChecker: boolean,
+): ResolvedModelsV9T {
+  if (cast.errors?.length && Object.keys(cast.roles ?? {}).length === 0) {
+    throw new Error(cast.errors.join("\n"));
+  }
+  const scene = (name: string) => cast.scenes?.[name] as CastTargetV7 | undefined;
+  const scouts = (cast.scenes?.scout ?? []) as CastTargetV7[];
+  const resolved = (target: CastTargetV7 | undefined) =>
+    target?.providerInstanceId && target.model ? toAgentModel("optional", target) : undefined;
+  const second: CastTargetV7 = cast.roles?.second_reviewer ?? {};
+  const reviewer = toAgentModel("review", scene("review"));
+  const factChecker = (): ReturnType<typeof toAgentModel> => {
+    if (factCheckModel === "astra63") return toAgentModel("astra_deep", cast.roles?.astra_deep);
+    if (factCheckModel === "sol") return toAgentModel("fact_check", cast.roles?.fact_check);
+    return toAgentModel("check", scene("check"));
+  };
+  return {
+    opus: toAgentModel("lead", cast.roles?.lead),
+    sonnet: toAgentModel("work", scene("work")),
+    sol: reviewer,
+    neonReviewer: resolved(second) ?? reviewer,
+    ...(resolved(second) ? {} : { neonReviewerError: `Cannot resolve the second_reviewer model: ${second.error ?? "missing from the agent-cast output"}` }),
+    neon: resolved(scene("plan")),
+    neonOptions: resolved(scene("options")),
+    scout: resolved(scouts[0]),
+    helium: resolved(scouts[1]),
+    ...(needsFactChecker ? { factChecker: factChecker() } : {}),
+    ...(cast.warnings?.length ? { warnings: cast.warnings } : {}),
+  };
+}
+
+/** Why the short plan is not enough, or null. */
+function whyNotSmall(plan: ShortPlanT): string | null {
+  if (!plan.isSmall) return `the lead judged the job not small: ${plan.notSmallReason.trim() || "no reason given"}`;
+  const expected = new Set(plan.files).size;
+  return expected > SMALL_MAX_FILES ? `the short plan expects ${expected} files, more than ${SMALL_MAX_FILES}` : null;
+}
+
+function buildShortPlanBriefV9(task: string, skills: readonly string[], snapshot: RepoSnapshotV5T): string {
+  return [
+    "You are the Lead Architect (Claude Opus). The user calls this a small job: write one short plan for it. No scouts ran, so read the code it touches yourself.",
+    "",
+    "Rules:",
+    "- Do NOT edit any files or make commits. Research only.",
+    "- `planMarkdown`: short and concrete. `acceptanceCriteria`: what must be true. `verificationCommands`: suggestions for the builder.",
+    "- `files`: every file you expect to change or create, tests and docs included.",
+    "- `isSmall`: true only for one or two files plus their tests and docs, an obvious approach, no open design choice and no risky area. Otherwise false, with why in `notSmallReason`; a full plan then follows.",
+    ...formatAttachedSkillsBlock(skills, snapshot.skillsRoot),
+    "",
+    buildCodeModeGuidance(snapshot),
+    ...formatSnapshotBlock(snapshot),
+    "",
+    "Task:",
+    task,
+  ].join("\n");
+}
+
+/** Every path that differs from `base`, committed or not, or null when git cannot tell. Uncapped, unlike a snapshot. */
+async function pathsChangedSince(dir: string, base: string): Promise<string[] | null> {
+  const read = (cwd: string, args: readonly string[]) => runGit(cwd, args, CHECK_GIT_TIMEOUT_MS, MAX_SCAN_BYTES);
+  const top = await read(dir, ["rev-parse", "--show-toplevel"]);
+  if (!base || !top.ok) return null;
+  const root = top.stdout.trim();
+  const tracked = await read(root, ["diff", "--name-only", "--no-relative", "-M", "-z", base]);
+  const untracked = await read(root, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  if (!tracked.ok || !untracked.ok) return null;
+  return [...new Set([...parseNullDelimitedPaths(tracked.stdout), ...parseNullDelimitedPaths(untracked.stdout)])];
+}
+
 const WorkflowOutputV9 = Schema.Struct({
   ...WorkflowOutputV5.fields,
   status: Schema.Literals(["completed", "completed_unchecked", "not_approved"]),
@@ -3411,6 +3514,7 @@ const WorkflowOutputV9 = Schema.Struct({
   openFindings: Schema.Array(ReviewFindingV9),
   repeatedRules: Schema.Array(Schema.String),
   premiseChecks: Schema.Number,
+  outgrewSmall: Schema.NullOr(Schema.String),
 });
 
 function definePlanBuildReviewV9(version: number, reviewerOrder: readonly ReviewerId[]) {
@@ -3492,21 +3596,27 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       }
 
       // shortcut: runs in a linked environment still resolve from this machine's local catalog, upgrade by passing the remote orchestrator_capabilities.
-      const models = yield* step(
-        "resolve-models",
-        { returns: ResolvedModelsV7 },
-        Effect.promise(async () => modelsFromResolution(await runResolveCast(), payload.factCheckModel)),
-      );
-      const factModel = models.factChecker;
-      const scoutLenses = SCOUT_LENSES_V5.map((lens) => {
-        const model = models[lens.role];
-        return { ...lens, model, label: `${model.model} — ${lens.label}` };
-      });
-      const reviewerModels = { sol: models.sol, neon: models.neonReviewer };
+      const resolveAllModels = (stepName: string) =>
+        step(
+          stepName,
+          { returns: ResolvedModelsV7 },
+          Effect.promise(async () => modelsFromResolution(await runResolveCast(), payload.factCheckModel)),
+        );
+      let models: ResolvedModelsV9T =
+        payload.depth === "small"
+          ? yield* step(
+              "resolve-models",
+              { returns: ResolvedModelsV9 },
+              Effect.promise(async () =>
+                modelsForShortPath(await runResolveCast(), payload.factCheckModel, (payload.maxPlanRounds ?? 0) >= 1),
+              ),
+            )
+          : yield* resolveAllModels("resolve-models");
       const castWarnings: readonly string[] = models.warnings ?? [];
       const ref = (model: { instanceId: string; model: string }) => `${model.instanceId}/${model.model}`;
       // Added to the metadata every brief carries: the briefs name roles by their usual model.
-      const castNote = `\nCast for this run: lead=${ref(models.opus)}, planner=${ref(models.neon)}, worker=${ref(models.sonnet)}, reviewer=${ref(models.sol)}. Where a brief says Opus, Neon, Sonnet, Sol, Haiku or Helium it means that role.${castWarnings.length > 0 ? ` Warnings: ${castWarnings.join(" | ")}` : ""}`;
+      const castNote = () =>
+        `\nCast for this run: lead=${ref(models.opus)}${models.neon ? `, planner=${ref(models.neon)}` : ""}, worker=${ref(models.sonnet)}, reviewer=${ref(models.sol)}. Where a brief says Opus, Neon, Sonnet, Sol, Haiku or Helium it means that role.${castWarnings.length > 0 ? ` Warnings: ${castWarnings.join(" | ")}` : ""}`;
 
       // ── Stage 0a: Deterministic Repo Snapshot + Skill Inventory ──────────────
 
@@ -3519,7 +3629,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             (r) => r.id !== run.id && (r.status === "running" || r.status === "waiting"),
           ).length;
           const envNote = defaultEnv ? `, env=${defaultEnv}` : "";
-          const t3Metadata = `run=${run.id}, version=v${version}, workspace=${useWorktree ? "worktree" : "root"}${envNote}, activePeers=${activePeers}, historicalRuns=${allRuns.length}${castNote}`;
+          const t3Metadata = `run=${run.id}, version=v${version}, workspace=${useWorktree ? "worktree" : "root"}${envNote}, activePeers=${activePeers}, historicalRuns=${allRuns.length}${castNote()}`;
           const base = yield* Effect.promise(() =>
             collectRepoSnapshot({
               targetDir: resolveProjectCheckoutDir(payload.project),
@@ -3547,120 +3657,168 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         return chosen;
       };
 
-      const scoutSkills = pickSkills("scout");
+      // Picked where they are used: a short path run attaches no scout or check skills.
       const planSkills = pickSkills("plan");
-      const optionsSkills = pickSkills("options");
-      const checkSkills = pickSkills("check");
       const workSkills = pickSkills("work");
       const reviewSkills = pickSkills("review");
 
-      // ── Stage 0b: Parallel Dual-Subscription Scouts (Haiku + Helium) ───────
+      // ── Stage 0b: Short plan for a small job ─────────────────────────────────
 
-      const scoutAttempts = yield* Effect.all(
-        scoutLenses.map((lens) =>
-          withinSub(
-            lens.model,
-            agent.try(`scout-${lens.id}`, {
-              project: payload.project,
-              model: lens.model,
-              workspace: { type: "root" },
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              ...(defaultEnv ? { environment: defaultEnv } : {}),
-              title: `Scout (${lens.label}): ${shortTitle}`,
-              brief: buildScoutBriefV5(payload.task, lens, scoutSkills, repoSnapshot, researchMode),
-              returns: ScoutReport,
-              timeout: "15 minutes",
-            }),
-          ),
-        ),
-        { concurrency: scoutLenses.length },
-      );
+      let shortPlan: ShortPlanT | undefined;
+      let shortThread: string | undefined;
+      let outgrewSmall: string | null = null;
+      if (payload.depth === "small") {
+        const shortStep = yield* withinSub(
+          models.opus,
+          agent("plan-short-opus", {
+            project: payload.project,
+            model: models.opus,
+            workspace: { type: "root" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            ...(defaultEnv ? { environment: defaultEnv } : {}),
+            title: `${models.opus.model} Short Plan: ${shortTitle}`,
+            brief: buildShortPlanBriefV9(payload.task, planSkills, repoSnapshot),
+            returns: ShortPlanResult,
+            timeout: "30 minutes",
+          }),
+        );
+        const reason = whyNotSmall(shortStep.value);
+        if (reason === null) {
+          shortPlan = shortStep.value;
+          shortThread = shortStep.thread;
+        } else {
+          // Nothing is built from the short plan. A role that is missing now pauses the run here.
+          models = yield* resolveAllModels("resolve-models-full");
+          outgrewSmall = `At planning, ${reason}. Scouts and a full plan were added.`;
+        }
+      }
+
+      // ── Stage 0c: Parallel Dual-Subscription Scouts (Haiku + Helium) ───────
 
       const scouts: LabeledScout[] = [];
-      scoutAttempts.forEach((attempt, i) => {
-        if (attempt.outcome === "done") scouts.push({ label: scoutLenses[i].label, report: attempt.value });
-      });
+      if (!shortPlan) {
+        const scoutSkills = pickSkills("scout");
+        const scoutLenses = SCOUT_LENSES_V5.map((lens) => {
+          const model = models[lens.role]!;
+          return { ...lens, model, label: `${model.model} — ${lens.label}` };
+        });
+        const scoutAttempts = yield* Effect.all(
+          scoutLenses.map((lens) =>
+            withinSub(
+              lens.model,
+              agent.try(`scout-${lens.id}`, {
+                project: payload.project,
+                model: lens.model,
+                workspace: { type: "root" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                ...(defaultEnv ? { environment: defaultEnv } : {}),
+                title: `Scout (${lens.label}): ${shortTitle}`,
+                brief: buildScoutBriefV5(payload.task, lens, scoutSkills, repoSnapshot, researchMode),
+                returns: ScoutReport,
+                timeout: "15 minutes",
+              }),
+            ),
+          ),
+          { concurrency: scoutLenses.length },
+        );
+        scoutAttempts.forEach((attempt, i) => {
+          if (attempt.outcome === "done") scouts.push({ label: scoutLenses[i].label, report: attempt.value });
+        });
+      }
 
-      const depth: Depth =
-        payload.depth !== undefined && payload.depth !== "auto" ? payload.depth : estimateDepth(scouts);
+      const estimated = estimateDepth(scouts);
+      let depth: Depth = payload.depth !== undefined && payload.depth !== "auto" ? payload.depth : estimated;
+      if (shortPlan) depth = "small";
+      else if (payload.depth === "small") depth = DEPTH_RANK[estimated] > DEPTH_RANK.medium ? estimated : "medium";
       const defaults = DEPTH_DEFAULTS[depth];
       const maxPlanRounds = clamp(payload.maxPlanRounds ?? defaults.planRounds, 0, 5);
-      const maxReviewRounds = clamp(payload.maxReviewRounds ?? defaults.reviewRounds, 1, 5);
-      const reviewers = reviewerOrder.slice(0, defaults.reviewerCount);
+      let maxReviewRounds = clamp(payload.maxReviewRounds ?? defaults.reviewRounds, 1, 5);
+      let reviewers = reviewerOrder.slice(0, defaults.reviewerCount);
       if (reviewers.includes("neon") && models.neonReviewerError) {
         return yield* stop(models.neonReviewerError);
       }
+      const reviewerModels = { sol: models.sol, neon: models.neonReviewer };
 
       const warningTags = castWarnings.length > 0 ? ["cast-warning"] : [];
       const uncheckedTags = approved.commands.length === 0 ? ["no-approved-checks"] : [];
-      const runTags = ["plan-build-review", `v${version}`, `depth-${depth}`, ...reviewers, ...warningTags, ...uncheckedTags];
+      let runTags = ["plan-build-review", `v${version}`, `depth-${depth}`, ...reviewers, ...warningTags, ...uncheckedTags];
       yield* tags(runTags);
 
-      // ── Stage 1a: Parallel Blind Planning (Opus + Neon Options) ──────────────
+      let plan: PlanT;
+      let opusThread: string;
+      let neonOptionsUsed = 0;
+      if (shortPlan) {
+        plan = shortPlan;
+        opusThread = shortThread!;
+      } else {
+        // ── Stage 1a: Parallel Blind Planning (Opus + Neon Options) ──────────────
 
-      const [opusDraftStep, neonPlanAttempt] = yield* Effect.all(
-        [
-          withinSub(
-            models.opus,
-            agent("plan-draft-opus", {
-              project: payload.project,
-              model: models.opus,
-              workspace: { type: "root" },
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              ...(defaultEnv ? { environment: defaultEnv } : {}),
-              title: `${models.opus.model} Plan Draft: ${shortTitle}`,
-              brief: [
-                buildPlanDraftBrief(payload.task, scouts, repoSnapshot),
-                ...formatAttachedSkillsBlock(planSkills, repoSnapshot.skillsRoot),
-              ].join("\n"),
-              returns: PlanResult,
-              timeout: "45 minutes",
-            }),
-          ),
-          withinSub(
-            models.neon,
-            agent.try("plan-options-neon", {
-              project: payload.project,
-              model: models.neon,
-              workspace: { type: "root" },
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              ...(defaultEnv ? { environment: defaultEnv } : {}),
-              title: `${models.neon.model} Plan & Options: ${shortTitle}`,
-              brief: buildNeonPlanOptionsBriefV5(payload.task, scouts, optionsSkills, repoSnapshot),
-              returns: NeonOptionsResult,
-              timeout: "30 minutes",
-            }),
-          ),
-        ],
-        { concurrency: 2 },
-      );
+        const [opusDraftStep, neonPlanAttempt] = yield* Effect.all(
+          [
+            withinSub(
+              models.opus,
+              agent("plan-draft-opus", {
+                project: payload.project,
+                model: models.opus,
+                workspace: { type: "root" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                ...(defaultEnv ? { environment: defaultEnv } : {}),
+                title: `${models.opus.model} Plan Draft: ${shortTitle}`,
+                brief: [
+                  buildPlanDraftBrief(payload.task, scouts, repoSnapshot),
+                  ...formatAttachedSkillsBlock(planSkills, repoSnapshot.skillsRoot),
+                ].join("\n"),
+                returns: PlanResult,
+                timeout: "45 minutes",
+              }),
+            ),
+            withinSub(
+              models.neon!,
+              agent.try("plan-options-neon", {
+                project: payload.project,
+                model: models.neon!,
+                workspace: { type: "root" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                ...(defaultEnv ? { environment: defaultEnv } : {}),
+                title: `${models.neon!.model} Plan & Options: ${shortTitle}`,
+                brief: buildNeonPlanOptionsBriefV5(payload.task, scouts, pickSkills("options"), repoSnapshot),
+                returns: NeonOptionsResult,
+                timeout: "30 minutes",
+              }),
+            ),
+          ],
+          { concurrency: 2 },
+        );
 
-      const opusThread = opusDraftStep.thread;
-      let neonOptionsUsed = neonPlanAttempt.outcome === "done" ? 1 : 0;
-      const initialNeonOptions = neonPlanAttempt.outcome === "done" ? neonPlanAttempt.value : undefined;
+        opusThread = opusDraftStep.thread;
+        neonOptionsUsed = neonPlanAttempt.outcome === "done" ? 1 : 0;
+        const initialNeonOptions = neonPlanAttempt.outcome === "done" ? neonPlanAttempt.value : undefined;
 
-      // ── Stage 1b: Opus Synthesizes Draft + Neon Options ──────────────────────
+        // ── Stage 1b: Opus Synthesizes Draft + Neon Options ──────────────────────
 
-      const synthStep = yield* withinSub(
-        models.opus,
-        agent("plan-synthesize-opus", {
-          thread: opusThread,
-          brief: buildOpusPlanSynthesizeBriefV5(
-            payload.task,
-            opusDraftStep.value,
-            initialNeonOptions,
-            planSkills,
-            repoSnapshot,
-          ),
-          returns: PlanResult,
-          timeout: "30 minutes",
-        }),
-      );
+        const synthStep = yield* withinSub(
+          models.opus,
+          agent("plan-synthesize-opus", {
+            thread: opusThread,
+            brief: buildOpusPlanSynthesizeBriefV5(
+              payload.task,
+              opusDraftStep.value,
+              initialNeonOptions,
+              planSkills,
+              repoSnapshot,
+            ),
+            returns: PlanResult,
+            timeout: "30 minutes",
+          }),
+        );
 
-      let plan = synthStep.value;
+        plan = synthStep.value;
+      }
+
       let factCheckRounds = 0;
       let factCheck: FactCheckT = {
         verdict: "approved",
@@ -3674,6 +3832,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       // ── Stage 1c: Codex Fact-Check Loop ──────────────────────────────────────
 
       for (let round = 1; round <= maxPlanRounds; round++) {
+        const factModel = models.factChecker!;
         factCheckRounds = round;
         const factStep = yield* withinSub(
           factModel,
@@ -3685,7 +3844,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             interactionMode: "default",
             ...(defaultEnv ? { environment: defaultEnv } : {}),
             title: `${factModel.model} Fact-Check #${round}: ${shortTitle}`,
-            brief: buildFactCheckBriefV5(payload.task, plan, round, checkSkills, repoSnapshot, factModel.model),
+            brief: buildFactCheckBriefV5(payload.task, plan, round, pickSkills("check"), repoSnapshot, factModel.model),
             returns: FactCheckResult,
             timeout: "30 minutes",
           }),
@@ -3696,7 +3855,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
 
         if (round < maxPlanRounds) {
           let roundOptions: NeonOptionsT | undefined;
-          if (factCheck.blockingIssues.length > 0) {
+          if (factCheck.blockingIssues.length > 0 && models.neonOptions) {
             const neonBlockerAttempt = yield* withinSub(
               models.neonOptions,
               agent.try(`options-neon-${round}`, {
@@ -3707,7 +3866,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
                 interactionMode: "default",
                 ...(defaultEnv ? { environment: defaultEnv } : {}),
                 title: `${models.neonOptions.model} Options on Plan Blockers #${round}: ${shortTitle}`,
-                brief: buildNeonFactOptionsBriefV5(payload.task, plan, factCheck, round, optionsSkills, repoSnapshot),
+                brief: buildNeonFactOptionsBriefV5(payload.task, plan, factCheck, round, pickSkills("options"), repoSnapshot),
                 returns: NeonOptionsResult,
                 timeout: "25 minutes",
               }),
@@ -3734,7 +3893,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       if (factCheck.verdict !== "approved") {
         const decision = yield* ask("plan-disagreement", {
           kind: "escalation",
-          title: `${factModel.model} still flagged ${factCheck.blockingIssues.length} plan issue(s) and ${factCheck.factualMismatches.length} mismatch(es) after ${factCheckRounds} round(s). Proceed to build anyway?`,
+          title: `${models.factChecker!.model} still flagged ${factCheck.blockingIssues.length} plan issue(s) and ${factCheck.factualMismatches.length} mismatch(es) after ${factCheckRounds} round(s). Proceed to build anyway?`,
           choices: ["proceed", "stop"],
           data: {
             planSummary: plan.summary,
@@ -3789,6 +3948,19 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
 
       let consultsUsed = 0;
       let blockedCount = 0;
+      // Every file a hand-in names, for where the checkout cannot be counted.
+      const reportedFiles = new Set<string>();
+      const noteReported = () => build.changedFiles.forEach((file) => reportedFiles.add(file));
+
+      // In the project folder, what is changed now is not the builder's work.
+      const changedBefore =
+        depth === "small" && !useWorktree && !buildEnv && repoSnapshot.isGitRepo
+          ? yield* step(
+              "files-before-build",
+              { returns: Schema.NullOr(Schema.Array(Schema.String)) },
+              Effect.promise(() => pathsChangedSince(repoSnapshot.targetDir, repoSnapshot.headSha)),
+            )
+          : null;
 
       const buildStep = yield* withinSub(
         models.sonnet,
@@ -3822,7 +3994,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
                 targetDir: build.workingDir.trim(),
                 heading,
                 includeRepoOverview: false,
-                t3Metadata: `run=${run.id}, version=v${version}, ${phaseLabel}, env=${buildEnv}, workspace=${useWorktree ? "worktree" : "root"}${castNote}`,
+                t3Metadata: `run=${run.id}, version=v${version}, ${phaseLabel}, env=${buildEnv}, workspace=${useWorktree ? "worktree" : "root"}${castNote()}`,
                 maxDigestChars: MAX_REVIEW_DIGEST_CHARS,
                 checkoutVerified: false,
                 warning: `Remote linked environment (${buildEnv}) active; inspect ${build.workingDir} on that environment.`,
@@ -3848,7 +4020,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
               targetDir: trusted.targetDir,
               heading,
               includeRepoOverview: false,
-              t3Metadata: `run=${run.id}, version=v${version}, ${phaseLabel}, workspace=${useWorktree ? "worktree" : "root"}${castNote}`,
+              t3Metadata: `run=${run.id}, version=v${version}, ${phaseLabel}, workspace=${useWorktree ? "worktree" : "root"}${castNote()}`,
               maxDigestChars: MAX_REVIEW_DIGEST_CHARS,
               checkoutVerified: trusted.checkoutVerified,
               baseSha: pinnedBaseSha,
@@ -3865,6 +4037,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
 
       const resolveConsultLoopV9 = Effect.fn(function* (phaseTag: string, fallbackSnapshot?: RepoSnapshotV5T) {
         let latestSnapshot = fallbackSnapshot ?? repoSnapshot;
+        noteReported();
         // Every hand-in passes here, and only "done" gets out: a question that stays open counts as blocked.
         while (!isDone(build)) {
           while (build.status === "consult_opus" && consultsUsed < maxConsults) {
@@ -3878,23 +4051,28 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             );
             latestSnapshot = consultSnapshot;
 
-            const neonConsultAttempt = yield* withinSub(
-              models.neonOptions,
-              agent.try(`consult-neon-${consultsUsed}`, {
-                project: payload.project,
-                model: models.neonOptions,
-                workspace: { type: "root" },
-                runtimeMode: "full-access",
-                interactionMode: "default",
-                ...(defaultEnv ? { environment: defaultEnv } : {}),
-                title: `${models.neonOptions.model} Options for Consult #${consultsUsed}: ${shortTitle}`,
-                brief: buildNeonConsultOptionsBriefV5(build, consultsUsed, optionsSkills, consultSnapshot),
-                returns: NeonOptionsResult,
-                timeout: "20 minutes",
-              }),
-            );
-            const neonConsultOptions = neonConsultAttempt.outcome === "done" ? neonConsultAttempt.value : undefined;
-            if (neonConsultOptions) neonOptionsUsed += 1;
+            let neonConsultOptions: NeonOptionsT | undefined;
+            if (models.neonOptions) {
+              const neonConsultAttempt = yield* withinSub(
+                models.neonOptions,
+                agent.try(`consult-neon-${consultsUsed}`, {
+                  project: payload.project,
+                  model: models.neonOptions,
+                  workspace: { type: "root" },
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  ...(defaultEnv ? { environment: defaultEnv } : {}),
+                  title: `${models.neonOptions.model} Options for Consult #${consultsUsed}: ${shortTitle}`,
+                  brief: buildNeonConsultOptionsBriefV5(build, consultsUsed, pickSkills("options"), consultSnapshot),
+                  returns: NeonOptionsResult,
+                  timeout: "20 minutes",
+                }),
+              );
+              if (neonConsultAttempt.outcome === "done") {
+                neonConsultOptions = neonConsultAttempt.value;
+                neonOptionsUsed += 1;
+              }
+            }
 
             const consultStep = yield* withinSub(
               models.opus,
@@ -3972,11 +4150,12 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             build = unblockStep.value;
           }
         }
+        noteReported();
       });
 
       yield* resolveConsultLoopV9("initial");
 
-      // ── Stage 3: Codex Sol Review (plus Neon on "large") & Bounded Fix Loop ─
+      // ── Stage 3: Checks, Codex Sol Review (plus Neon on "large" or a grown job) & Bounded Fix Loop ─
 
       const reviewThreads: Partial<Record<ReviewerId, typeof opusThread>> = {};
       const reviewEnv = buildEnv;
@@ -4009,6 +4188,20 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
               return notRun(`The builder's checkout could not be verified, so nothing was run in it. ${trusted.warning ?? ""}`.trim());
             }
             return runApprovedChecks(approved.commands, trusted.targetDir, approved.projectDir);
+          }),
+        );
+
+      const countChangedV9 = (round: number, snapshot: RepoSnapshotV5T) =>
+        step(
+          `changed-files-${round}`,
+          { returns: Schema.NullOr(Schema.Number) },
+          Effect.promise(async () => {
+            const readable = !buildEnv && snapshot.checkoutVerified && snapshot.dirExists && snapshot.isGitRepo;
+            if (!readable || (!useWorktree && changedBefore === null)) return null;
+            const now = await pathsChangedSince(snapshot.targetDir, snapshot.diffBase);
+            if (now === null) return null;
+            const before = new Set(changedBefore ?? []);
+            return now.filter((file) => !before.has(file)).length;
           }),
         );
 
@@ -4102,6 +4295,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         openFindings: finalReview.findings,
         repeatedRules: [...repeatedRules],
         premiseChecks,
+        outgrewSmall,
         factCheckRounds,
         neonOptionsUsed,
         attachedSkillsCount: attachedSkillSet.size,
@@ -4129,6 +4323,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
           yield* resolveConsultLoopV9(`check-fix-${checkRetries}`);
           roundChecks = yield* runChecksV9(`checks-${round}-retry-${checkRetries}`);
         }
+
         const reviewSnapshot = yield* captureCheckoutSnapshotV9(
           `review-snapshot-${round}`,
           "Pre-Fetched Review Diff Snapshot",
@@ -4136,6 +4331,31 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         );
 
         deliveredDir = reviewSnapshot.targetDir;
+
+        // A small job that grew gets the second reviewer and the review settings of a large one, once.
+        if (depth === "small" && outgrewSmall === null) {
+          const counted = yield* countChangedV9(round, reviewSnapshot);
+          const size = counted ?? reportedFiles.size;
+          if (size > SMALL_MAX_FILES) {
+            const how =
+              counted === null
+                ? `the builder reported ${size} changed files (the checkout could not be counted here)`
+                : `${size} files changed`;
+            maxReviewRounds = clamp(payload.maxReviewRounds ?? DEPTH_DEFAULTS.large.reviewRounds, 1, 5);
+            let added = "A second reviewer and the review settings of a large job were added.";
+            if (models.neonReviewerError) {
+              // The work is built: go on with one reviewer rather than lose it.
+              added = `The second reviewer could not be added: ${models.neonReviewerError}. The review rounds of a large job apply.`;
+              runTags = [...runTags, "no-second-reviewer"];
+            } else {
+              reviewers = reviewerOrder.slice(0, DEPTH_DEFAULTS.large.reviewerCount);
+              runTags = [...runTags, ...reviewers.filter((reviewer) => !runTags.includes(reviewer))];
+            }
+            outgrewSmall = `Before review, ${how}, more than ${SMALL_MAX_FILES}. ${added}`;
+            yield* tags(runTags);
+          }
+        }
+
         weakenedTests = yield* scanV9(round, reviewSnapshot);
 
         const steps = yield* Effect.all(

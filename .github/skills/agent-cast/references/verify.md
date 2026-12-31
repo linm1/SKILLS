@@ -55,6 +55,8 @@ Check that child threads appear under the parent's Subagents tab and no extra `c
 - [ ] **Weakened tests**: a build that skips a test or adds a warning suppression shows it in `weakenedTests` and in every reviewer brief, and an approving review still ends the run as approved.
 - [ ] **Findings by rule**: each finding names a rule and lists the other places of its kind, and the fix brief asks for a failing test for the whole class first.
 - [ ] **Repeated rule**: with 3 rounds, a rule that comes back in round 2 raises a `premise-opus-2` step before `build-fix-2`, and its result is in that fix brief.
+- [ ] **Short path**: with `depth: "small"` no scout starts and the lead plans once (`plan-short-opus`), also when `roles.yaml` cannot resolve the scout roles. `auto` still starts scouts.
+- [ ] **Outgrows small**: a short plan with five files goes through `resolve-models-full` and the scouts before any build; a small run that changes five files adds a second reviewer before the review. Both say so in `outgrewSmall`.
 - [ ] **Not approved**: a run whose review rounds are used up asks nothing, ends with `approved: false` and `status: "not_approved"`, and its title starts with `NOT APPROVED: `.
 - [ ] **Worktree build**: with `workspace: "worktree"` the result's `checks.workingDir` is the builder's own worktree.
 - [ ] **Blocked builder**: a task that cannot be done raises a question with the reason, and no reviewer starts.

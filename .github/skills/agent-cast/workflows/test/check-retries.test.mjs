@@ -18,6 +18,7 @@ test("a failed check goes back to the builder before any reviewer sees the work"
     "build-check-fix-1",
     "checks-1-retry-1",
     "review-snapshot-1",
+    "changed-files-1",
     "weakened-tests-1",
     "review-sol-1",
     "files-after-review-1",

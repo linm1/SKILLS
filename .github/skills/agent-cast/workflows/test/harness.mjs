@@ -234,6 +234,7 @@ export class Run {
     this.agents = {
       scout: () => ({ summary: "", relevantFiles: [], findings: [], verificationCommands: [], complexity: "small", complexityReason: "" }),
       "plan-options": () => ({ decisionQuestion: "", options: [], recommendation: "", rationale: "", factsChecked: [], factsAssumed: [] }),
+      "plan-short": (name) => ({ ...this.agents.plan(name), files: [], isSmall: true, notSmallReason: "" }),
       plan: () => plan,
       "consult-neon": () => ({ decisionQuestion: "", options: [], recommendation: "", rationale: "", factsChecked: [], factsAssumed: [] }),
       "consult-opus": () => ({ decision: "", rationale: "", instructions: "" }),
