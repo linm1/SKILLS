@@ -42,8 +42,8 @@ test("a check that the builder then fixes ends as completed", async () => {
   assert.equal(output.reviewRounds, 2);
 });
 
-test("every approved command runs, also after one failed", async () => {
-  const run = new Run({ version: 8 });
+shared("every approved command runs, also after one failed", async () => {
+  const run = new Run();
   run.approve(run.script("bad", "process.exit(1)"), run.script("ok", ""));
   run.answers = [{ choice: "accept" }];
   const { output } = await run.go();

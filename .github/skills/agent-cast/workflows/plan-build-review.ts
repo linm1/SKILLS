@@ -24,6 +24,9 @@
  * files that were reviewed; without an approved command the result is "completed_unchecked".
  *
  * Version 9 is what a new run uses. Version 8 stays registered until its open runs end, and has none of this:
+ *   - Approved checks that fail after a hand-in go back to the builder, with their output, before any reviewer
+ *     runs: at most 2 such retries in a run, and they are not review rounds (`checkRetries`). Then reviewers run
+ *     anyway, and only passing checks can be approved.
  *   - Rounds used up without approval: nothing is asked. The run returns `status: "not_approved"` and
  *     `approved: false`; its title starts with "NOT APPROVED: ". T3 still shows it as completed: it ended.
  *
@@ -3006,7 +3009,26 @@ const WorkflowOutputV9 = Schema.Struct({
   status: Schema.Literals(["completed", "completed_unchecked", "not_approved"]),
   approved: Schema.Boolean,
   notApprovedReason: Schema.NullOr(Schema.String),
+  checkRetries: Schema.Number,
 });
+
+/** Failed checks go back to the builder at most this often in one run, before any reviewer sees the work. */
+const MAX_CHECK_RETRIES = 2;
+
+function buildCheckFixBriefV9(checks: ChecksT, remainingConsults: number): string {
+  const consultHint =
+    remainingConsults > 0
+      ? `If the fix needs a hard design decision, you may pause with \`status: "consult_opus"\` (${remainingConsults} consult(s) remaining).`
+      : "No Opus consults remain.";
+  return [
+    "The checks the workflow ran after your hand-in did not pass.",
+    "Fix the cause, re-run the verification suite, and submit `status: \"done\"`.",
+    "Do not weaken, skip or delete tests, and do not hide warnings, to get a pass. If a check cannot pass for a reason outside this task, submit `status: \"blocked\"`.",
+    consultHint,
+    BLOCKED_RULE,
+    ...formatChecks(checks, true),
+  ].join("\n");
+}
 
 function definePlanBuildReviewV9(version: number, reviewerOrder: readonly ReviewerId[]) {
   return workflow(
@@ -3404,7 +3426,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       const sonnetThread = buildStep.thread;
       let build = buildStep.value;
 
-      const captureCheckoutSnapshotV6 = (stepName: string, heading: string, phaseLabel: string) =>
+      const captureCheckoutSnapshotV9 = (stepName: string, heading: string, phaseLabel: string) =>
         step(
           stepName,
           { returns: RepoSnapshotV5 },
@@ -3455,7 +3477,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
           }),
         );
 
-      const resolveConsultLoopV6 = Effect.fn(function* (phaseTag: string, fallbackSnapshot?: RepoSnapshotV5T) {
+      const resolveConsultLoopV9 = Effect.fn(function* (phaseTag: string, fallbackSnapshot?: RepoSnapshotV5T) {
         let latestSnapshot = fallbackSnapshot ?? repoSnapshot;
         // Every hand-in passes here, and only "done" gets out: a question that stays open counts as blocked.
         while (!isDone(build)) {
@@ -3463,7 +3485,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             consultsUsed += 1;
             const remaining = maxConsults - consultsUsed;
 
-            const consultSnapshot = yield* captureCheckoutSnapshotV6(
+            const consultSnapshot = yield* captureCheckoutSnapshotV9(
               `consult-snapshot-${consultsUsed}`,
               "Pre-Fetched Mid-Build Diff Snapshot",
               `consult=${consultsUsed}`,
@@ -3566,16 +3588,16 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         }
       });
 
-      yield* resolveConsultLoopV6("initial");
+      yield* resolveConsultLoopV9("initial");
 
       // ── Stage 3: Codex Sol Review (plus Neon on "large") & Bounded Fix Loop ─
 
       const reviewThreads: Partial<Record<ReviewerId, typeof opusThread>> = {};
       const reviewEnv = buildEnv;
 
-      const runChecksV8 = (round: number) =>
+      const runChecksV9 = (stepName: string) =>
         step(
-          `checks-${round}`,
+          stepName,
           { returns: ChecksResult },
           Effect.promise(async (): Promise<ChecksT> => {
             const notRun = (reason: string): ChecksT => ({
@@ -3604,7 +3626,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
           }),
         );
 
-      const runReviewV6 = (reviewer: ReviewerId, round: number, reviewSnapshot: RepoSnapshotV5T, checks: ChecksT) => {
+      const runReviewV9 = (reviewer: ReviewerId, round: number, reviewSnapshot: RepoSnapshotV5T, checks: ChecksT) => {
         const model = reviewerModels[reviewer];
         const thread = reviewThreads[reviewer];
         const name = `review-${reviewer}-${round}`;
@@ -3641,6 +3663,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       let checks: ChecksT | undefined;
       let deliveredDir = "";
       let reviewersObject = false;
+      let checkRetries = 0;
 
       const output = (finalReview: ReviewT, finalChecks: ChecksT, notApprovedReason: string | null = null) => ({
         status: notApprovedReason ? "not_approved" : finalChecks.state === "passed" ? "completed" : "completed_unchecked",
@@ -3655,6 +3678,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         planRounds: factCheckRounds,
         consultsUsed,
         reviewRounds,
+        checkRetries,
         changedFiles: build.changedFiles,
         checks: finalChecks,
         builderReportedChecks: build.checksRun,
@@ -3667,8 +3691,26 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       for (let round = 1; round <= maxReviewRounds; round++) {
         reviewRounds = round;
 
-        const roundChecks = yield* runChecksV8(round);
-        const reviewSnapshot = yield* captureCheckoutSnapshotV6(
+        let roundChecks = yield* runChecksV9(`checks-${round}`);
+        while (roundChecks.state === "failed" && checkRetries < MAX_CHECK_RETRIES) {
+          checkRetries += 1;
+          const retryStep = yield* withinSub(
+            models.sonnet,
+            agent(`build-check-fix-${checkRetries}`, {
+              thread: sonnetThread,
+              brief: [
+                buildCheckFixBriefV9(roundChecks, maxConsults - consultsUsed),
+                ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
+              ].join("\n"),
+              returns: BuildStepResult,
+              timeout: "2 hours",
+            }),
+          );
+          build = retryStep.value;
+          yield* resolveConsultLoopV9(`check-fix-${checkRetries}`);
+          roundChecks = yield* runChecksV9(`checks-${round}-retry-${checkRetries}`);
+        }
+        const reviewSnapshot = yield* captureCheckoutSnapshotV9(
           `review-snapshot-${round}`,
           "Pre-Fetched Review Diff Snapshot",
           `reviewRound=${round}`,
@@ -3677,7 +3719,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         deliveredDir = reviewSnapshot.targetDir;
 
         const steps = yield* Effect.all(
-          reviewers.map((reviewer) => runReviewV6(reviewer, round, reviewSnapshot, roundChecks)),
+          reviewers.map((reviewer) => runReviewV9(reviewer, round, reviewSnapshot, roundChecks)),
           { concurrency: reviewers.length },
         );
         steps.forEach((stepResult, i) => {
@@ -3718,7 +3760,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             }),
           );
           build = fixStep.value;
-          yield* resolveConsultLoopV6(`fix-${round}`, reviewSnapshot);
+          yield* resolveConsultLoopV9(`fix-${round}`, reviewSnapshot);
         }
       }
 
