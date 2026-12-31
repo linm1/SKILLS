@@ -156,8 +156,8 @@ stage three
 
 # Both must see an ignored file being added, edited and deleted.
 echo '*.env' >"$work/repo/.gitignore"
-secret="$work/repo/a b.env"
-[ "$windows" ] || secret="$work/repo/a \"b\".env" # git quotes such a name; Windows does not allow it
+secret="$work/repo/-q b.env" # not an option
+[ "$windows" ] || secret="$work/repo/-q \"b\".env" # git quotes such a name; Windows does not allow it
 prints() { "$program" fingerprint "$(native "$work/repo")" && sh "$package/scripts/ro-fingerprint.sh" "$work/repo"; }
 last=$(prints)
 [ "$last" = "$(prints)" ] || fail "the fingerprints of an unchanged repository differ"

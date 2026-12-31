@@ -17,7 +17,8 @@
  *                          reviewer (plus second_reviewer on "large") reviews a fresh diff snapshot
  *
  * Checks: only commands listed for the project in ~/.config/agent-cast/checks.txt are ever run, exactly as
- * written there, and only after the user confirmed each new line once in T3: an agent could write to the file.
+ * written there, and only after a question in T3 approved each new line once: an agent could write to the file.
+ * T3 does not say who answered a question, so agents are told never to answer this one.
  * It is read once, before any agent starts. Commands named by a plan, a builder, a reviewer or the input are
  * shown as text and never run. "completed" means the approved commands passed on the
  * files that were reviewed; without an approved command the result is "completed_unchecked".
@@ -1227,7 +1228,7 @@ async function fileContentId(file: string): Promise<string> {
   const hash = createHash("sha256");
   await pipeline(fs.createReadStream(file), hash);
   // Without the right to run it, a script is not the file that was tested.
-  return `${stat.mode & 0o111 ? "x" : "-"} ${hash.digest("hex")}`;
+  return `${stat.mode & 0o111} ${hash.digest("hex")}`;
 }
 
 /**
@@ -2272,7 +2273,7 @@ function definePlanBuildReviewV6(version: number, reviewerOrder: readonly Review
         Effect.gen(function* () {
           const found = yield* Effect.promise(async () => readListedChecks(resolveProjectCheckoutDir(payload.project)));
           const project = normalizeForContainment(realFolder(found.projectDir));
-          // A line that left the file is forgotten: if it comes back, the user is asked again.
+          // A line that is gone when a run starts is forgotten: if it comes back later, the user is asked again.
           const kept = yield* confirmedChecks.update((current) =>
             (Option.isNone(current) ? [] : current.value).filter(
               (entry) => entry.project !== project || found.commands.includes(entry.command),
@@ -2283,16 +2284,19 @@ function definePlanBuildReviewV6(version: number, reviewerOrder: readonly Review
             .map((entry) => entry.command);
           return {
             ...found,
-            commands: found.commands.filter((command) => confirmed.includes(command)),
             unconfirmed: found.commands.filter((command) => !confirmed.includes(command)),
           };
         }),
       );
-      let approved: ApprovedChecksT = listed;
+      let approved: ApprovedChecksT = {
+        ...listed,
+        commands: listed.commands.filter((command) => !listed.unconfirmed.includes(command)),
+      };
       if (listed.unconfirmed.length > 0 && !buildEnv) {
         const confirmation = yield* ask("confirm-checks", {
           kind: "checkApproval",
-          title: `May this workflow run these test commands in ${listed.projectDir}, now and in later runs? ${truncateText(listed.unconfirmed.join(" ; "), MAX_ASK_TITLE_CHARS).text}`,
+          // Never shortened: the user must see all of what they approve.
+          title: `May this workflow run these ${listed.unconfirmed.length} test commands in ${listed.projectDir}, now and in later runs? ${listed.unconfirmed.join(" ; ")}`,
           choices: ["approve", "skip"],
           data: { project: listed.projectDir, commands: listed.unconfirmed, file: listed.file },
           timeout: "2 days",
@@ -2310,7 +2314,7 @@ function definePlanBuildReviewV6(version: number, reviewerOrder: readonly Review
               return listed.unconfirmed.length;
             }),
           );
-          approved = { ...listed, commands: [...listed.commands, ...listed.unconfirmed], unconfirmed: [] };
+          approved = { ...listed, unconfirmed: [] };
         }
       }
 

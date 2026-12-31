@@ -8,7 +8,11 @@ cd "${1:-.}"
 g() { git --no-optional-locks -c core.quotePath=false "$@"; }  # plain git status can rewrite the index
 hash256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
 # Name, size and checksum of each file that git lists. One that cannot be read must not end the list.
-sums() { g ls-files -z --others --exclude-standard "$@" | xargs -0 cksum 2>&1 || true; }
+# The ./ keeps a name that starts with a dash from being read as an option.
+sums() {
+  g ls-files -z --others --exclude-standard "$@" | tr '\n\000' '\000\n' | LC_ALL=C sed 's|^|./|' \
+    | tr '\n\000' '\000\n' | xargs -0 cksum 2>&1 || true
+}
 if g rev-parse --git-dir >/dev/null 2>&1; then
   cd "$(g rev-parse --show-toplevel)"
   {

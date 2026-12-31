@@ -31,10 +31,12 @@ test("a check may write ignored files, but not add to or change the work", async
 });
 
 test("taking away the right to run a file counts as a change", { skip: process.platform === "win32" }, async () => {
-  const run = new Run();
-  run.approve(run.script("ok", ""));
-  run.agents.build = () => (run.write("run.sh", "#!/bin/sh"), fs.chmodSync(path.join(run.project, "run.sh"), 0o755), built());
-  run.agents.review = () => (fs.chmodSync(path.join(run.project, "run.sh"), 0o644), approve);
-  await run.go();
-  assert.match(run.briefs["build-fix-1"], /Files changed after the checks ran/);
+  for (const mode of [0o644, 0o655]) {
+    const run = new Run();
+    run.approve(run.script("ok", ""));
+    run.agents.build = () => (run.write("run.sh", "#!/bin/sh"), fs.chmodSync(path.join(run.project, "run.sh"), 0o755), built());
+    run.agents.review = () => (fs.chmodSync(path.join(run.project, "run.sh"), mode), approve);
+    await run.go();
+    assert.match(run.briefs["build-fix-1"], /Files changed after the checks ran/);
+  }
 });

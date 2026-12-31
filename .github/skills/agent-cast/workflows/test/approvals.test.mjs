@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { approve, built, plan, Run } from "./harness.mjs";
@@ -56,6 +57,27 @@ test("a new line is asked about once, and again after it was taken out", async (
   run.checksFile(text);
   assert.equal((await run.go()).output.status, "completed_unchecked");
   assert.equal(run.asked.length, 1);
+});
+
+test("commands run in the order of the file, also on the run that approves one", async () => {
+  const run = new Run();
+  const line = (name) => run.script(name, `require('fs').appendFileSync(__dirname + '/order', '${name} ')`);
+  const [setup, check] = [line("setup"), line("check")];
+  run.checksFile(`[${run.project}]\n${check}`);
+  run.answers = [{ choice: "approve" }];
+  await run.go();
+  run.checksFile(`[${run.project}]\n${setup}\n${check}`);
+  run.answers = [{ choice: "approve" }];
+  await run.go();
+  assert.equal(fs.readFileSync(path.join(run.dir, "order"), "utf8"), "check setup check ");
+});
+
+test("the question shows every command in full", async () => {
+  const run = new Run();
+  const last = `node last.js ${"x".repeat(400)}`;
+  run.checksFile(`[${run.project}]\nnode first.js\n${last}`);
+  await run.go();
+  assert.ok(run.asked[0].title.includes("these 2 test commands") && run.asked[0].title.includes(last));
 });
 
 test("a mistake in the approval file names its line before any agent starts", async () => {
