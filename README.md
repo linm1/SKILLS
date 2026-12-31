@@ -84,7 +84,7 @@ The third, `plan-build-review`, runs only when you or an agent start it. It test
 npm test
 ```
 
-Without an approved command the run still works, but its result says `completed_unchecked` instead of `completed`.
+The next run shows you each new line once and asks before it runs it. Without an approved command the run still works, but its result says `completed_unchecked` instead of `completed`.
 
 agent-cast refuses to run when an installed workflow is not the version that came with the skill. The installer keeps such a file and says so; `--update-workflows` replaces it and puts yours in `~/.config/agent-cast/backups`.
 

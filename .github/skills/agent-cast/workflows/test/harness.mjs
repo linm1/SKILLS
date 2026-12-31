@@ -58,7 +58,7 @@ const Effect = {
   fn: (body) => (...args) => effect(() => drive(body(...args))),
   all: (effects) => effect(() => Promise.all(effects.map((e) => e.run()))),
 };
-const Option = { isNone: (o) => o === undefined };
+const Option = { isNone: (o) => o === undefined, isSome: (o) => o !== undefined };
 
 /** What one test sees and scripts. Replaced for each run. */
 let world;
@@ -102,6 +102,15 @@ globalThis.T3 = {
       return answer && { value: answer };
     }),
   stop: (reason) => effect(() => Promise.reject(new Stopped(reason))),
+  store: {
+    entry: (key, of) => ({
+      update: (change) =>
+        effect(async () => {
+          world.stored[key] = checked(of, change(key in world.stored ? { value: world.stored[key] } : undefined), key);
+          return { value: world.stored[key] };
+        }),
+    }),
+  },
   title: () => effect(async () => {}),
   tags: (tags) => effect(async () => void (world.tags = tags)),
   runs: () => effect(async () => []),
@@ -163,6 +172,7 @@ export class Run {
       review: () => approve,
     };
     this.answers = [];
+    this.stored = {}; // T3 keeps this between runs
   }
 
   write(name, text, dir = this.project) {
@@ -178,12 +188,14 @@ export class Run {
     return fs.existsSync(path.join(dir, name));
   }
 
-  /** What the user does: one [folder] line, then the commands. */
+  /** What the user does: one [folder] line, then the commands, all confirmed in T3 earlier. */
   approve(...commands) {
-    this.approvals([`[${this.project}]`, ...commands].join("\n"));
+    this.checksFile([`[${this.project}]`, ...commands].join("\n"));
+    const project = process.platform === "win32" ? this.project.toLowerCase() : this.project;
+    this.stored["agent-cast/confirmed-checks"] = commands.map((command) => ({ project, command }));
   }
 
-  approvals(text) {
+  checksFile(text) {
     this.write("checks.txt", text, path.join(this.home, ".config", "agent-cast"));
   }
 

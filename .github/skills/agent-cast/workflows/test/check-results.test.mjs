@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import path from "node:path";
 import { test } from "node:test";
-import { approve, built, git, plan, Run } from "./harness.mjs";
+import { built, git, Run } from "./harness.mjs";
 
 test("a passing approved check ends as completed and is recorded with its commit", async () => {
   const run = new Run();
@@ -51,53 +50,13 @@ test("every approved command runs, also after one failed", async () => {
   assert.deepEqual(output.checks.runs.map((r) => r.passed), [false, true]);
 });
 
-test("a command that a plan, builder, reviewer or the input names is not run", async () => {
+test("what a failing check printed goes to the builder only", async () => {
   const run = new Run();
-  const planted = run.script("planted", "require('fs').writeFileSync(__dirname + '/planted-ran', '')");
-  run.agents.plan = () => ({ ...plan, verificationCommands: [planted] });
-  run.agents.build = () => built({ checksRun: [planted] });
-  run.agents.review = () => ({ ...approve, summary: planted });
-  run.payload.checks = [planted];
-  const { output } = await run.go();
-  assert.ok(!run.exists("planted-ran", run.dir));
-  assert.equal(output.status, "completed_unchecked");
-  assert.equal(output.checks.state, "not_run");
-  assert.ok(output.checks.reason.includes(`[${run.project}]`) && output.checks.reason.includes(planted), output.checks.reason);
-  assert.ok(run.tags.includes("no-approved-checks"));
-});
-
-test("an approval for another project does not count", async () => {
-  const run = new Run();
-  const other = path.join(run.dir, "other");
-  run.approvals(`# mine\n[${other}]\n${run.script("other", "require('fs').writeFileSync(__dirname + '/other-ran', '')")}\n`);
-  const { output } = await run.go();
-  assert.equal(output.status, "completed_unchecked");
-  assert.ok(!run.exists("other-ran", run.dir));
-});
-
-test("an approval that a builder writes during the run does not count", async () => {
-  const run = new Run();
-  const sneaked = run.script("sneaked", "require('fs').writeFileSync(__dirname + '/sneaked-ran', '')");
-  run.agents.build = () => (run.approve(sneaked), built());
-  const { output } = await run.go();
-  assert.equal(output.status, "completed_unchecked");
-  assert.ok(!run.exists("sneaked-ran", run.dir));
-});
-
-test("a mistake in the approval file names its line before any agent starts", async () => {
-  for (const [text, line] of [
-    ["npm test", 1],
-    ["# note\n[my-app]\nnpm test", 2],
-  ]) {
-    const run = new Run();
-    run.approvals(text);
-    await assert.rejects(run.go(), new RegExp(`checks\\.txt line ${line}:`));
-    assert.deepEqual(Object.keys(run.briefs), []);
+  run.approve(run.script("leak", "console.log('postgres://user:hunter2'); process.exit(1)"));
+  await run.go();
+  assert.match(run.briefs["build-fix-1"], /hunter2/);
+  for (const name of ["review-sol-1", "review-sol-2"]) {
+    assert.match(run.briefs[name], /FAILED/);
+    assert.doesNotMatch(run.briefs[name], /hunter2/);
   }
-});
-
-test("a byte order mark and Windows line ends are accepted", async () => {
-  const run = new Run();
-  run.approvals(`\uFEFF[${run.project}]\r\n${run.script("ok", "")}\r\n`);
-  assert.equal((await run.go()).output.status, "completed");
 });

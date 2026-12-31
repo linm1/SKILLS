@@ -14,6 +14,7 @@ test("a blocked builder stops before review and the user gets the reason, at eve
   const reject = { verdict: "changes_requested", summary: "no", findings: [] };
   for (const [name, maxConsults, results, review] of [
     ["build-start", 3, [stuck()]],
+    ["build-start", 3, [stuck({ status: "done" })]],
     ["build-resume-1", 3, [question(), stuck()]],
     ["build-finalize-initial", 0, [question(), stuck()]],
     ["build-fix-1", 3, [built(), stuck()], reject],

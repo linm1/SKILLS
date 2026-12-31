@@ -155,15 +155,17 @@ stage three
 [ "$first" != "$(sh "$package/scripts/ro-fingerprint.sh" "$work/repo")" ] || fail "ro-fingerprint.sh missed a staged change"
 
 # Both must see an ignored file being added, edited and deleted.
-echo .env >"$work/repo/.gitignore"
+echo '*.env' >"$work/repo/.gitignore"
+secret="$work/repo/a b.env"
+[ "$windows" ] || secret="$work/repo/a \"b\".env" # git quotes such a name; Windows does not allow it
 prints() { "$program" fingerprint "$(native "$work/repo")" && sh "$package/scripts/ro-fingerprint.sh" "$work/repo"; }
 last=$(prints)
 [ "$last" = "$(prints)" ] || fail "the fingerprints of an unchanged repository differ"
 for change in one two gone; do
-  if [ $change = gone ]; then rm "$work/repo/.env"; else echo "$change" >"$work/repo/.env"; fi
+  if [ $change = gone ]; then rm "$secret"; else echo "$change" >"$secret"; fi
   now=$(prints)
-  [ "${last%$'\n'*}" != "${now%$'\n'*}" ] || fail "fingerprint missed .env: $change"
-  [ "${last#*$'\n'}" != "${now#*$'\n'}" ] || fail "ro-fingerprint.sh missed .env: $change"
+  [ "${last%$'\n'*}" != "${now%$'\n'*}" ] || fail "fingerprint missed an ignored file: $change"
+  [ "${last#*$'\n'}" != "${now#*$'\n'}" ] || fail "ro-fingerprint.sh missed an ignored file: $change"
   last=$now
 done
 

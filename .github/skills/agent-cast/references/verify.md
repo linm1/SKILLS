@@ -50,7 +50,7 @@ Check that child threads appear under the parent's Subagents tab and no extra `c
 - [ ] **G5**: A read child that edits a file trips `ro-fingerprint` and its answer is withheld.
 - [ ] **G6**: Check and review stop at 2 rounds.
 - [ ] **plan-build-review v8**: registers only v8, names no model, and takes every model from `agent-cast resolve` in its first step, plus `environment`, `buildEnvironment`, `factCheckModel` (`sol` default / `astra63` opt-in), subscription pools, and mandatory skills.
-- [ ] **Approved checks**: with a passing command in `checks.txt` a small run ends as `completed` and its result holds the exit code and the commit. With a failing one it never does. Without one it ends as `completed_unchecked` and names the lines to add.
+- [ ] **Approved checks**: a new line in `checks.txt` raises one question before any agent starts, and none in the next run. With a passing command a small run ends as `completed` and its result holds the exit code and the commit. With a failing one it never does. Without one it ends as `completed_unchecked` and names the lines to add.
 - [ ] **Worktree build**: with `workspace: "worktree"` the result's `checks.workingDir` is the builder's own worktree.
 - [ ] **Blocked builder**: a task that cannot be done raises a question with the reason, and no reviewer starts.
 - [ ] **cast-drift-watch v3**: keeps v1-v2 intact without a trigger, runs `agent-cast validate` in a zero-token `step`, skips when clean, and asks otherwise. "Repair" re-links and puts the skill's workflows back; the old files are in `~/.config/agent-cast/backups`.
