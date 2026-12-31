@@ -95,6 +95,15 @@ test("a test file that loses its test name is flagged, and one that keeps it is 
   ]);
 });
 
+test("so is one that was renamed without git", async () => {
+  const text = (name) => lines(`it("${name}", () => {`, `  expect(${name}).toBe(1);`, "});");
+  const run = runOn({ "a.test.mjs": text("a"), "b.test.mjs": text("b") }, (r) => {
+    fs.renameSync(path.join(r.project, "a.test.mjs"), path.join(r.project, "a.mjs"));
+    fs.renameSync(path.join(r.project, "b.test.mjs"), path.join(r.project, "c.test.mjs"));
+  });
+  assert.deepEqual(found((await run.go()).output), ["test file renamed | a.test.mjs | now a.mjs"]);
+});
+
 test("a code file that git treats as binary makes the scan partial", async () => {
   for (const name of ["a.test.js", "a b.test.js"]) {
     const run = runOn({ [name]: lines("expect(a).toBe(1);"), "picture.png": "a\0b" }, (r) => {
@@ -186,7 +195,7 @@ test("a scan that was cut or failed says so, and never that nothing was found", 
     // Broken for the scan only: the steps after it read the files with git too, and a failure there pauses the run.
     ["git fails", () => {}, "not_scanned", (run) => (name) => {
       if (name.startsWith("weakened-tests")) git(run.project, "config", "diff.algorithm", "nonsense");
-      if (name.startsWith("files-before-review")) git(run.project, "config", "--unset", "diff.algorithm");
+      if (name.startsWith("files-after-review")) git(run.project, "config", "--unset", "diff.algorithm");
     }],
   ]) {
     const run = runOn({}, work);

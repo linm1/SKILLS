@@ -30,9 +30,10 @@
  *     environment or without git nothing is compared, and the run has the tag `read-only-not-checked`.
  *   - Files that change after the checks ran, or during the review when no checks ran, keep the round from being
  *     approved, and the reason names them.
- *   - Not compared: files that git ignores, linked environments, folders without git, the options and lead rulings
- *     during a build consult and the premise step (the builder's unfinished work is there), and the project folder
- *     while a separate worktree is built or reviewed (the user may work there).
+ *   - Not compared: files that git ignores, what git sees as no change (only line endings, more edits inside a
+ *     submodule), linked environments, folders without git, the options and lead rulings during a build consult and
+ *     the premise step (the builder's unfinished work is there), and the project folder while a separate worktree is
+ *     built or reviewed (the user may work there).
  *   - Approved checks that fail after a hand-in go back to the builder, with their output, before any reviewer
  *     runs: at most 2 such retries in a run, and they are not review rounds (`checkRetries`). Then reviewers run
  *     anyway. Nothing is approved while an approved command fails or could not run (another machine, no git).
@@ -3151,7 +3152,15 @@ function weakenedFlags({ removed, added, deleted, renamed }: ChangedLines): Weak
   for (const file of deletedTests) {
     const lines = removed.filter((line) => line.file === file);
     const telling = lines.filter((line) => lostKind(line) !== null);
-    if ((telling.length > 0 ? telling : lines).some((line) => gone.has(line))) flag("test file deleted", file, "");
+    const held = telling.length > 0 ? telling : lines;
+    if (held.some((line) => gone.has(line))) {
+      flag("test file deleted", file, "");
+      continue;
+    }
+    // A rename that was not staged shows as a deletion and a new file.
+    const texts = new Set(held.map((line) => line.text));
+    const homes = [...new Set(added.filter((line) => texts.has(line.text)).map((line) => line.file))];
+    if (homes.length > 0 && homes.every((to) => losesTestName({ from: file, to }))) flag("test file renamed", file, `now ${homes.join(", ")}`);
   }
   for (const rename of renamed) if (losesTestName(rename)) flag("test file renamed", rename.from, `now ${rename.to}`);
   for (const line of gone) if (!deletedTests.has(line.file)) flag(lostKind(line), line.file, line.text);
@@ -3586,6 +3595,22 @@ async function readStoredFiles(dir: string): Promise<StoredFilesT> {
   return { commit: state.commit, files: [...state.files].map(([name, id]) => ({ name, id })) };
 }
 
+function isInsideRepository(dir: string): boolean {
+  for (let folder = path.resolve(dir); ; folder = path.dirname(folder)) {
+    const entry = path.join(folder, ".git");
+    if (fs.statSync(entry, { throwIfNoEntry: false })?.isFile() || fs.existsSync(path.join(entry, "HEAD"))) return true;
+    if (folder === path.dirname(folder)) return false;
+  }
+}
+
+/** Null outside git. Git can also refuse a real repository, for example of another owner: nothing may go on unwatched then. */
+async function storeFilesInGit(dir: string): Promise<StoredFilesT | null> {
+  const inside = await runGit(dir, ["rev-parse", "--is-inside-work-tree"], CHECK_GIT_TIMEOUT_MS);
+  if (inside.ok && inside.stdout.trim() === "true") return readStoredFiles(dir);
+  if (!isInsideRepository(dir)) return null;
+  throw new Error(`git cannot read the repository in ${dir}, so its files cannot be compared: ${inside.stderr.trim()}`);
+}
+
 /** The names that differ from `stored`. A commit hides what it holds from `checkoutFiles`, so its files are added. */
 async function namesChanged(dir: string, stored: StoredFilesT, now: CheckoutFiles): Promise<string[]> {
   const before = { commit: stored.commit, files: new Map(stored.files.map(({ name, id }) => [name, id])) };
@@ -3601,9 +3626,14 @@ async function namesChanged(dir: string, stored: StoredFilesT, now: CheckoutFile
   return [...new Set([...changed, ...parseNullDelimitedPaths(committed.stdout)])];
 }
 
+/** A file name can hold line breaks, and would then read as lines of a brief. */
+function onOneLine(text: string): string {
+  return text.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
+}
+
 function nameFiles(names: readonly string[]): string {
   const more = names.length - MAX_CHANGED_FILES;
-  return `${names.slice(0, MAX_CHANGED_FILES).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+  return `${names.slice(0, MAX_CHANGED_FILES).map(onOneLine).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
 }
 
 /** The finding that keeps a round from being approved when files changed under the reviewers. */
@@ -3772,7 +3802,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         "files-before-agents",
         { returns: Schema.NullOr(StoredFiles) },
         Effect.promise(async () =>
-          defaultEnv || !repoSnapshot.isGitRepo ? null : readStoredFiles(repoSnapshot.targetDir),
+          defaultEnv || !repoSnapshot.dirExists ? null : storeFilesInGit(repoSnapshot.targetDir),
         ),
       );
       // Not after a question to the user, who may edit while the run waits.
@@ -4122,6 +4152,14 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       const sonnetThread = buildStep.thread;
       let build = buildStep.value;
 
+      const trustedCheckout = () =>
+        resolveTrustedCheckoutDir({
+          projectRef: payload.project,
+          useWorktree,
+          sonnetThread,
+          reportedWorkingDir: build.workingDir,
+        });
+
       const captureCheckoutSnapshotV9 = (stepName: string, heading: string, phaseLabel: string) =>
         step(
           stepName,
@@ -4145,12 +4183,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
                 availableSkills: repoSnapshot.availableSkills,
               };
             }
-            const trusted = await resolveTrustedCheckoutDir({
-              projectRef: payload.project,
-              useWorktree,
-              sonnetThread,
-              reportedWorkingDir: build.workingDir,
-            });
+            const trusted = await trustedCheckout();
             const pinnedBaseSha = useWorktree
               ? repoSnapshot.baseRefSha || repoSnapshot.headSha || undefined
               : repoSnapshot.headSha || undefined;
@@ -4316,16 +4349,12 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             if (!repoSnapshot.isGitRepo) {
               return notRun("The project is not in a git repository, so the workflow cannot tell which files a check covered.");
             }
-            const trusted = await resolveTrustedCheckoutDir({
-              projectRef: payload.project,
-              useWorktree,
-              sonnetThread,
-              reportedWorkingDir: build.workingDir,
-            });
+            const trusted = await trustedCheckout();
             if (!trusted.checkoutVerified) {
               return notRun(`The builder's checkout could not be verified, so nothing was run in it. ${trusted.warning ?? ""}`.trim());
             }
-            return runApprovedChecks(approved.commands, trusted.targetDir, approved.projectDir);
+            const result = await runApprovedChecks(approved.commands, trusted.targetDir, approved.projectDir);
+            return { ...result, reason: onOneLine(result.reason) };
           }),
         );
 
@@ -4464,15 +4493,18 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
           roundChecks = yield* runChecksV9(`checks-${round}-retry-${checkRetries}`);
         }
 
-        // The checked files are stored at once, so that a change before the review can be named too.
-        let reviewedDir = roundChecks.filesHash ? roundChecks.workingDir : "";
-        const storeReviewed = () =>
-          step(
-            `files-before-review-${round}`,
-            { returns: StoredFiles },
-            Effect.promise(() => readStoredFiles(reviewedDir)),
-          );
-        let reviewedFiles = reviewedDir ? yield* storeReviewed() : null;
+        // Before the snapshot that the reviewers get: a file that changes after this one was not reviewed.
+        const reviewed = yield* step(
+          `files-before-review-${round}`,
+          { returns: Schema.NullOr(Schema.Struct({ dir: Schema.String, state: StoredFiles })) },
+          Effect.promise(async () => {
+            if (buildEnv) return null;
+            const trusted = await trustedCheckout();
+            const dir = roundChecks.filesHash ? roundChecks.workingDir : trusted.checkoutVerified ? trusted.targetDir : "";
+            const state = dir ? await storeFilesInGit(dir) : null;
+            return state && { dir, state };
+          }),
+        );
 
         const reviewSnapshot = yield* captureCheckoutSnapshotV9(
           `review-snapshot-${round}`,
@@ -4508,12 +4540,6 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
 
         weakenedTests = yield* scanV9(round, reviewSnapshot);
 
-        // Without checks, what the reviewers get is stored where this machine can compare it.
-        if (!reviewedFiles && !buildEnv && reviewSnapshot.checkoutVerified && reviewSnapshot.dirExists && reviewSnapshot.isGitRepo) {
-          reviewedDir = reviewSnapshot.targetDir;
-          reviewedFiles = yield* storeReviewed();
-        }
-
         const steps = yield* Effect.all(
           reviewers.map((reviewer) => runReviewV9(reviewer, round, reviewSnapshot, roundChecks)),
           { concurrency: reviewers.length },
@@ -4525,15 +4551,14 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         checks = roundChecks;
         filesChanged = null;
         let unreviewed = "";
-        if (reviewedFiles) {
-          const before = reviewedFiles;
+        if (reviewed) {
           const after = yield* step(
             `files-after-review-${round}`,
             { returns: Schema.Struct({ names: Schema.Array(Schema.String), sinceChecks: Schema.Boolean }) },
             Effect.promise(async () => {
-              const now = await checkoutFiles(reviewedDir);
+              const now = await checkoutFiles(reviewed.dir);
               return {
-                names: await namesChanged(reviewedDir, before, now),
+                names: await namesChanged(reviewed.dir, reviewed.state, now),
                 sinceChecks: roundChecks.filesHash !== "" && filesHash(now) !== roundChecks.filesHash,
               };
             }),
@@ -4558,8 +4583,8 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         ) as ReviewV9T;
         reviewersObject = merged.verdict !== "approved";
         review = applyChecksV9(merged, roundChecks);
-        if (unreviewed) {
-          const findings = [filesChangedFinding(reviewedDir, unreviewed), ...review.findings];
+        if (reviewed && unreviewed) {
+          const findings = [filesChangedFinding(reviewed.dir, unreviewed), ...review.findings];
           review = { ...review, verdict: "changes_requested", findings };
         }
 

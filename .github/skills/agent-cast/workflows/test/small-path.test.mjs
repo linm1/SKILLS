@@ -27,10 +27,10 @@ test("a small run plans once, without scouts, options or synthesis", async () =>
     "files-before-build",
     "build-start",
     "checks-1",
+    "files-before-review-1",
     "review-snapshot-1",
     "changed-files-1",
     "weakened-tests-1",
-    "files-before-review-1",
     "review-sol-1",
     "files-after-review-1",
   ]);

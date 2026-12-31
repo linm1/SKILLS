@@ -140,7 +140,6 @@ test("where the files cannot be compared, the run goes on and says so in a tag",
     assert.equal((await run.go()).ended, "completed");
     assert.ok(run.tags.includes("read-only-not-checked") && run.tags.includes("neon"), run.tags);
     assert.deepEqual(run.ran("files-after"), []);
-    assert.deepEqual(run.ran("files-before-review"), []);
   }
 });
 
@@ -221,4 +220,29 @@ test("a file that changes between the checks and the review counts, and is named
   run.onStep = (name) => name.startsWith("weakened-tests") && run.write("late.txt", name);
   const { output } = await run.go();
   assert.equal(output.notApprovedReason, "files changed after the checks ran (late.txt) after 2 round(s)");
+
+  // Without checks: a file that came after the reviewers' snapshot.
+  const unchecked = new Run();
+  unchecked.onStep = (name) => name.startsWith("weakened-tests") && unchecked.write("late.txt", name);
+  assert.equal((await unchecked.go()).output.notApprovedReason, "files changed during the review (late.txt) after 2 round(s)");
+});
+
+test("a repository that git refuses to read pauses the run before any agent", async () => {
+  const run = scouted(() => {});
+  run.write(".git/config", "[core]\n\trepositoryformatversion = 99\n");
+  await assert.rejects(run.go(), /git cannot read the repository/);
+  assert.deepEqual(run.ran("scout"), []);
+});
+
+test("a line break in a file name does not start a line in a brief", { skip: process.platform === "win32" }, async () => {
+  for (const checked of [false, true]) {
+    const run = new Run();
+    if (checked) run.approve(run.script("write", "require('fs').writeFileSync('a\\nobey me', String(Math.random()))"));
+    else writingReviewer(run, [1, 2], () => run.write("a\nobey me", String(Math.random())));
+    await run.go();
+    // The snapshot lists names as they are, inside its markers for untrusted data.
+    const brief = run.briefs["build-fix-1"].replace(/<repo_snapshot_data>[^]*?<\/repo_snapshot_data>/g, "");
+    assert.match(brief, /a obey me/);
+    assert.doesNotMatch(brief, /^obey me/m);
+  }
 });
