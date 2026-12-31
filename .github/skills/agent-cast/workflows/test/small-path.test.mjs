@@ -21,14 +21,18 @@ test("a small run plans once, without scouts, options or synthesis", async () =>
     "approved-checks",
     "resolve-models",
     "repo-snapshot",
+    "files-before-agents",
     "plan-short-opus",
+    "files-after-short-plan",
     "files-before-build",
     "build-start",
     "checks-1",
     "review-snapshot-1",
     "changed-files-1",
     "weakened-tests-1",
+    "files-before-review-1",
     "review-sol-1",
+    "files-after-review-1",
   ]);
   assert.match(run.briefs["plan-short-opus"], /No scouts ran[^]*`files`[^]*`isSmall`/);
   assert.equal(output.depth, "small");
@@ -65,7 +69,7 @@ test("a job that is not small gets the full path before anything is built", asyn
     const { output } = await run.go();
     assert.deepEqual(
       run.names.slice(3, run.names.indexOf("build-start") + 1),
-      ["plan-short-opus", "resolve-models-full", ...SCOUTS, "plan-draft-opus", "plan-options-neon", "plan-synthesize-opus", "fact-check-plan-1", "build-start"],
+      ["files-before-agents", "plan-short-opus", "files-after-short-plan", "resolve-models-full", ...SCOUTS, "files-after-scouts", "plan-draft-opus", "plan-options-neon", "plan-synthesize-opus", "files-after-plan", "fact-check-plan-1", "files-after-fact-check-1", "build-start"],
       name,
     );
     assert.doesNotMatch(run.briefs["build-start"], /THE SHORT PLAN/);

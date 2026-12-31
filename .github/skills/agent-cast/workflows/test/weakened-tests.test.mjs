@@ -180,12 +180,17 @@ test("a file cannot close the block of untrusted data", async () => {
 
 test("a scan that was cut or failed says so, and never that nothing was found", async () => {
   const big = () => "a\n".repeat(17 * 1024 * 1024);
-  for (const [name, work, state] of [
+  for (const [name, work, state, onStep] of [
     ["diff too large", (r) => r.write("code.txt", big()), "partial"],
     ["untracked file too large", (r) => r.write("huge.js", "a\n".repeat(600_000)), "partial"],
-    ["git fails", (r) => git(r.project, "config", "diff.algorithm", "nonsense"), "not_scanned"],
+    // Broken for the scan only: the steps after it read the files with git too, and a failure there pauses the run.
+    ["git fails", () => {}, "not_scanned", (run) => (name) => {
+      if (name.startsWith("weakened-tests")) git(run.project, "config", "diff.algorithm", "nonsense");
+      if (name.startsWith("files-before-review")) git(run.project, "config", "--unset", "diff.algorithm");
+    }],
   ]) {
     const run = runOn({}, work);
+    run.onStep = onStep?.(run);
     const scan = (await run.go()).output.weakenedTests;
     assert.equal(scan.state, state, `${name}: ${scan.reason}`);
     assert.ok(scan.reason, name);

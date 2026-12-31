@@ -24,6 +24,15 @@
  * files that were reviewed; without an approved command the result is "completed_unchecked".
  *
  * Version 9 is what a new run uses. Version 8 stays registered until its open runs end, and has none of this:
+ *   - Scouts, planners and fact-checkers are read-only by their brief only. The files of the project's repository are
+ *     stored before the first agent (`files-before-agents`) and compared after the short plan, the scouts, the plan
+ *     stage and each fact-check round. A difference stops the run and names the files; nothing is undone. In a linked
+ *     environment or without git nothing is compared, and the run has the tag `read-only-not-checked`.
+ *   - Files that change after the checks ran, or during the review when no checks ran, keep the round from being
+ *     approved, and the reason names them.
+ *   - Not compared: files that git ignores, linked environments, folders without git, the options and lead rulings
+ *     during a build consult and the premise step (the builder's unfinished work is there), and the project folder
+ *     while a separate worktree is built or reviewed (the user may work there).
  *   - Approved checks that fail after a hand-in go back to the builder, with their output, before any reviewer
  *     runs: at most 2 such retries in a run, and they are not review rounds (`checkRetries`). Then reviewers run
  *     anyway. Nothing is approved while an approved command fails or could not run (another machine, no git).
@@ -3563,6 +3572,56 @@ const WorkflowOutputV9 = Schema.Struct({
   outgrewSmall: Schema.NullOr(Schema.String),
 });
 
+// ── What changed while agents that must not edit were at work ──────────────────
+
+/** `CheckoutFiles` in a form that a step can store. */
+const StoredFiles = Schema.Struct({
+  commit: Schema.String,
+  files: Schema.Array(Schema.Struct({ name: Schema.String, id: Schema.String })),
+});
+type StoredFilesT = typeof StoredFiles.Type;
+
+async function readStoredFiles(dir: string): Promise<StoredFilesT> {
+  const state = await checkoutFiles(dir);
+  return { commit: state.commit, files: [...state.files].map(([name, id]) => ({ name, id })) };
+}
+
+/** The names that differ from `stored`. A commit hides what it holds from `checkoutFiles`, so its files are added. */
+async function namesChanged(dir: string, stored: StoredFilesT, now: CheckoutFiles): Promise<string[]> {
+  const before = { commit: stored.commit, files: new Map(stored.files.map(({ name, id }) => [name, id])) };
+  const changed = changedFiles(before, now);
+  if (before.commit === now.commit) return changed;
+  // Without a commit on one side, every file of the other one differs.
+  const args =
+    before.commit && now.commit
+      ? ["diff", "--name-only", "--no-renames", "--no-relative", "-z", before.commit, now.commit]
+      : ["ls-tree", "-r", "--full-tree", "--name-only", "-z", before.commit || now.commit];
+  const committed = await runGit(dir, args, CHECK_GIT_TIMEOUT_MS, MAX_SCAN_BYTES);
+  if (!committed.ok) throw new Error(`git ${args[0]} failed in ${dir}: ${committed.stderr.trim()}`);
+  return [...new Set([...changed, ...parseNullDelimitedPaths(committed.stdout)])];
+}
+
+function nameFiles(names: readonly string[]): string {
+  const more = names.length - MAX_CHANGED_FILES;
+  return `${names.slice(0, MAX_CHANGED_FILES).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+}
+
+/** The finding that keeps a round from being approved when files changed under the reviewers. */
+function filesChangedFinding(dir: string, issue: string): FindingV9T {
+  return {
+    severity: "P1",
+    rule: "files-changed-in-review",
+    file: dir,
+    issue,
+    trigger: "files change while the work is checked or reviewed",
+    expected: "the files that are delivered are the ones that were reviewed",
+    actual: issue,
+    otherPlaces: [],
+    suggestedFix:
+      "Look at each change and keep what belongs to the task. Do not delete or revert a change that you did not make: say in `summary` that it is there. Ignore generated output in .gitignore.",
+  };
+}
+
 function definePlanBuildReviewV9(version: number, reviewerOrder: readonly ReviewerId[]) {
   return workflow(
     "plan-build-review",
@@ -3708,6 +3767,31 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       const workSkills = pickSkills("work");
       const reviewSkills = pickSkills("review");
 
+      // Scouts, planners and fact-checkers are read-only by their brief only. Stored before the first of them runs.
+      const firstFiles = yield* step(
+        "files-before-agents",
+        { returns: Schema.NullOr(StoredFiles) },
+        Effect.promise(async () =>
+          defaultEnv || !repoSnapshot.isGitRepo ? null : readStoredFiles(repoSnapshot.targetDir),
+        ),
+      );
+      // Not after a question to the user, who may edit while the run waits.
+      const stopIfChanged = Effect.fn(function* (stepName: string, stage: string) {
+        if (firstFiles === null) return;
+        const changed = yield* step(
+          stepName,
+          { returns: Schema.Array(Schema.String) },
+          Effect.promise(async () =>
+            namesChanged(repoSnapshot.targetDir, firstFiles, await checkoutFiles(repoSnapshot.targetDir)),
+          ),
+        );
+        if (changed.length > 0) {
+          return yield* stop(
+            `stopped: the project's files changed during ${stage}: ${nameFiles(changed)}. A read-only helper or someone else changed them during that stage. Nothing was undone or deleted. Look at these files, keep or undo the changes, then start again.`,
+          );
+        }
+      });
+
       // ── Stage 0b: Short plan for a small job ─────────────────────────────────
 
       let shortPlan: ShortPlanT | undefined;
@@ -3729,6 +3813,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             timeout: "30 minutes",
           }),
         );
+        yield* stopIfChanged("files-after-short-plan", "the short plan");
         const reason = whyNotSmall(shortStep.value);
         if (reason === null) {
           shortPlan = shortStep.value;
@@ -3772,6 +3857,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         scoutAttempts.forEach((attempt, i) => {
           if (attempt.outcome === "done") scouts.push({ label: scoutLenses[i].label, report: attempt.value });
         });
+        yield* stopIfChanged("files-after-scouts", "the scouts");
       }
 
       const estimated = estimateDepth(scouts);
@@ -3789,7 +3875,8 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
 
       const warningTags = castWarnings.length > 0 ? ["cast-warning"] : [];
       const uncheckedTags = approved.commands.length === 0 ? ["no-approved-checks"] : [];
-      let runTags = ["plan-build-review", `v${version}`, `depth-${depth}`, ...reviewers, ...warningTags, ...uncheckedTags];
+      const unwatchedTags = firstFiles === null ? ["read-only-not-checked"] : [];
+      let runTags = ["plan-build-review", `v${version}`, `depth-${depth}`, ...reviewers, ...warningTags, ...uncheckedTags, ...unwatchedTags];
       yield* tags(runTags);
 
       let plan: PlanT;
@@ -3863,6 +3950,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         );
 
         plan = synthStep.value;
+        yield* stopIfChanged("files-after-plan", "planning (draft, options and synthesis)");
       }
 
       let factCheckRounds = 0;
@@ -3896,6 +3984,10 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
           }),
         );
         factCheck = factStep.value;
+        yield* stopIfChanged(
+          `files-after-fact-check-${round}`,
+          `fact-check round ${round}${round > 1 ? " (with the plan options and revision before it)" : ""}`,
+        );
 
         if (factCheck.verdict === "approved") break;
 
@@ -4317,6 +4409,8 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       let checks: ChecksT | undefined;
       let deliveredDir = "";
       let reviewersObject = false;
+      // Said in the result when files changed under the last round.
+      let filesChanged: string | null = null;
       let checkRetries = 0;
       let weakenedTests = notScanned("No review round ran.");
 
@@ -4370,6 +4464,16 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
           roundChecks = yield* runChecksV9(`checks-${round}-retry-${checkRetries}`);
         }
 
+        // The checked files are stored at once, so that a change before the review can be named too.
+        let reviewedDir = roundChecks.filesHash ? roundChecks.workingDir : "";
+        const storeReviewed = () =>
+          step(
+            `files-before-review-${round}`,
+            { returns: StoredFiles },
+            Effect.promise(() => readStoredFiles(reviewedDir)),
+          );
+        let reviewedFiles = reviewedDir ? yield* storeReviewed() : null;
+
         const reviewSnapshot = yield* captureCheckoutSnapshotV9(
           `review-snapshot-${round}`,
           "Pre-Fetched Review Diff Snapshot",
@@ -4404,6 +4508,12 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
 
         weakenedTests = yield* scanV9(round, reviewSnapshot);
 
+        // Without checks, what the reviewers get is stored where this machine can compare it.
+        if (!reviewedFiles && !buildEnv && reviewSnapshot.checkoutVerified && reviewSnapshot.dirExists && reviewSnapshot.isGitRepo) {
+          reviewedDir = reviewSnapshot.targetDir;
+          reviewedFiles = yield* storeReviewed();
+        }
+
         const steps = yield* Effect.all(
           reviewers.map((reviewer) => runReviewV9(reviewer, round, reviewSnapshot, roundChecks)),
           { concurrency: reviewers.length },
@@ -4413,15 +4523,33 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         });
 
         checks = roundChecks;
-        if (roundChecks.filesHash) {
-          const hashNow = yield* step(
+        filesChanged = null;
+        let unreviewed = "";
+        if (reviewedFiles) {
+          const before = reviewedFiles;
+          const after = yield* step(
             `files-after-review-${round}`,
-            { returns: Schema.String },
-            Effect.promise(async () => filesHash(await checkoutFiles(roundChecks.workingDir))),
+            { returns: Schema.Struct({ names: Schema.Array(Schema.String), sinceChecks: Schema.Boolean }) },
+            Effect.promise(async () => {
+              const now = await checkoutFiles(reviewedDir);
+              return {
+                names: await namesChanged(reviewedDir, before, now),
+                sinceChecks: roundChecks.filesHash !== "" && filesHash(now) !== roundChecks.filesHash,
+              };
+            }),
           );
-          if (hashNow !== roundChecks.filesHash) {
-            const reason = "Files changed after the checks ran, so the checks and the review do not cover what is there now.";
-            checks = { ...roundChecks, state: "failed", reason: [roundChecks.reason, reason].filter(Boolean).join(" ") };
+          if (after.names.length > 0 || after.sinceChecks) {
+            const sentence = roundChecks.filesHash
+              ? "Files changed after the checks ran, so the checks and the review do not cover what is there now."
+              : "Files changed during the review, so the review does not cover what is there now.";
+            const names = nameFiles(after.names);
+            unreviewed = `${sentence} ${names ? `Changed: ${names}` : "Which files is not known."}`;
+            const when = roundChecks.filesHash ? "after the checks ran" : "during the review";
+            filesChanged = `files changed ${when}${names ? ` (${names})` : ""}`;
+            // The state of the checks stays what it was: they did not fail because of this.
+            if (roundChecks.filesHash) {
+              checks = { ...roundChecks, reason: [roundChecks.reason, unreviewed].filter(Boolean).join(" ") };
+            }
           }
         }
         // mergeReviews keeps every field of a finding.
@@ -4429,7 +4557,11 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
           steps.map((stepResult, i) => ({ label: reviewerModels[reviewers[i]].model, review: stepResult.value })),
         ) as ReviewV9T;
         reviewersObject = merged.verdict !== "approved";
-        review = applyChecksV9(merged, checks);
+        review = applyChecksV9(merged, roundChecks);
+        if (unreviewed) {
+          const findings = [filesChangedFinding(reviewedDir, unreviewed), ...review.findings];
+          review = { ...review, verdict: "changes_requested", findings };
+        }
 
         const found = byRule(merged.findings);
         const repeated = [...found.keys()].filter((rule) => raised.has(rule));
@@ -4490,6 +4622,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       const unmet = [
         checks.state === "failed" ? "the approved checks do not pass" : "",
         checksCouldNotRun(checks) ? "the approved checks could not run" : "",
+        filesChanged ?? "",
         reviewersObject ? "reviewers still request changes" : "",
       ].filter(Boolean);
       yield* title(`NOT APPROVED: ${runTitle}`);

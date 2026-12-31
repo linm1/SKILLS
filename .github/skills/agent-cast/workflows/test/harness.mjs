@@ -69,6 +69,7 @@ let world;
 const named = (name) => {
   assert.ok(!world.names.includes(name), `step name used twice: ${name}`);
   world.names.push(name);
+  world.onStep?.(name); // for what happens between two steps
 };
 const checked = (returns, value, name) => {
   assert.ok(returns.check(value), `${name} does not fit its schema: ${JSON.stringify(value)}`);

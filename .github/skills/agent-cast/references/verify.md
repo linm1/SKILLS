@@ -58,6 +58,7 @@ Check that child threads appear under the parent's Subagents tab and no extra `c
 - [ ] **Short path**: with `depth: "small"` no scout starts and the lead plans once (`plan-short-opus`), also when `roles.yaml` cannot resolve the scout roles. `auto` still starts scouts.
 - [ ] **Outgrows small**: a short plan with five files goes through `resolve-models-full` and the scouts before any build; a small run that changes five files adds a second reviewer before the review. Both say so in `outgrewSmall`.
 - [ ] **Not approved**: a run whose review rounds are used up asks nothing, ends with `approved: false` and `status: "not_approved"`, and its title starts with `NOT APPROVED: `.
+- [ ] **Read-only helpers**: a file written during a scout, planning or fact-check step stops the run before any build, names the file and leaves it as it is; a file that the user edits while `approve-plan` waits does not. A file written during the review leaves the round unapproved, also without an approved command.
 - [ ] **Worktree build**: with `workspace: "worktree"` the result's `checks.workingDir` is the builder's own worktree.
 - [ ] **Blocked builder**: a task that cannot be done raises a question with the reason, and no reviewer starts.
 - [ ] **cast-drift-watch v3**: keeps v1-v2 intact without a trigger, runs `agent-cast validate` in a zero-token `step`, skips when clean, and asks otherwise. "Repair" re-links and puts the skill's workflows back; the old files are in `~/.config/agent-cast/backups`.
