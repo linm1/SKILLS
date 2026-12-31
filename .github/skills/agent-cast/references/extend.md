@@ -8,7 +8,7 @@ The user's own cast is `~/.config/agent-cast/roles.yaml` (see "Changing the cast
 
 ### Codex Default (Astra) vs. Sol (`astra_deep`)
 
-Codex's own default model is in the Astra family. `check` and `review` use the roles `fact_check` and `reviewer` and always pass the resolved model id, so Codex's own default never takes over. To opt into Astra (the role `astra_deep`, or `factCheckModel: "astra63"` in `plan-build-review` v7), name it explicitly ("have Codex fact-check with Astra").
+Codex's own default model is in the Astra family. `check` and `review` use the roles `fact_check` and `reviewer` and always pass the resolved model id, so Codex's own default never takes over. To opt into Astra (the role `astra_deep`, or `factCheckModel: "astra63"` in `plan-build-review` v8), name it explicitly ("have Codex fact-check with Astra").
 
 To pin a model for one run, name it ("have Codex review this with Sol at xhigh") or use `@model` in the T3 composer. To change a role for good, edit its line in `roles.yaml`, or say so ("from now on, use Gemini for reviews") and the lead edits it.
 
@@ -19,6 +19,10 @@ The exe knows no provider, model or option name. When something new appears, the
 - **New provider in T3:** use its id or name in `roles.yaml`. For a short name such as `openai`, add it to `subscriptions.<id>.aliases`.
 - **New name for the effort setting:** the exe takes the model's first option whose id contains a word from `effortOptionHints`. Add the word there.
 - **Another independence rule:** edit `independence.differsFromLead` or `differsFromWorker`.
+
+### Testing the workflow
+
+`workflows/test/` runs the real `plan-build-review.ts` against a stand-in for T3, without a model. It is for changing the skill only, and needs Node 24: `node --test "workflows/test/*.test.mjs"`.
 
 ### Rebuilding the program
 
@@ -32,7 +36,7 @@ Each builds from `rust/` with cargo, copies the program to `bin/` and installs. 
 ## In-Place Switching (`t3_thread_configure`) and Linked Environments
 
 - **In-place tier handoff / failover:** Use `t3_thread_configure` (or `t3 thread configure --provider ... --model ...`) ONLY to downgrade `Opus -> Sonnet` inside a single interactive thread once the plan is approved (preserving prompt cache with background compaction) or for user-approved quota failover. Never use `t3_thread_configure` in place of separate cross-provider `plan`, `check`, or `review` child threads (that would violate G1/G3).
-- **Graduated Linked Environments (`t3_environment_links`):** Linked environments are no longer gated behind Labs. Call `t3_environment_links` to discover online remote machines, then pass `target.environmentId` in `delegate_task`, `environmentId` in `t3_thread_launch`, or `environment` / `buildEnvironment` in `plan-build-review` v7 (e.g., running heavy Sonnet builds/tests on a remote machine while Opus, Neon, and Sol coordinate locally).
+- **Graduated Linked Environments (`t3_environment_links`):** Linked environments are no longer gated behind Labs. Call `t3_environment_links` to discover online remote machines, then pass `target.environmentId` in `delegate_task`, `environmentId` in `t3_thread_launch`, or `environment` / `buildEnvironment` in `plan-build-review` v8 (e.g., running heavy Sonnet builds/tests on a remote machine while Opus, Neon, and Sol coordinate locally).
 
 ## Parallel Prototype Branching (`t3_thread_transfer`)
 
@@ -93,4 +97,4 @@ Strong models often do this unasked. Weaker models without these rules split one
 
 ## Continuous integration & Drift Watch
 
-This skill is for on-demand help during local work. For durable multi-stage pipelines use `~/.t3/workflows/plan-build-review.ts` (v7), and for zero-token daily casting/symlink drift checks use `~/.t3/workflows/cast-drift-watch.ts` (v3, daily at 09:00: ends with 0 LLM tokens when `validate` passes, asks when it does not; it reads T3's own model list and needs no saved `capabilities.json`).
+This skill is for on-demand help during local work. For durable multi-stage pipelines use `~/.t3/workflows/plan-build-review.ts` (v8), and for zero-token daily casting/symlink drift checks use `~/.t3/workflows/cast-drift-watch.ts` (v3, daily at 09:00: ends with 0 LLM tokens when `validate` passes, asks when it does not; it reads T3's own model list and needs no saved `capabilities.json`).

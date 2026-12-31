@@ -98,6 +98,11 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked --no-fail-fast
+      # Only for the tests: T3 Code runs the workflows itself, and the skill needs no Node.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test ../workflows/test/*.test.mjs
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package and smoke test
         run: bash ../scripts/smoke-test.sh "target/${{ matrix.target }}/release/agent-cast${{ matrix.exe }}" "$RUNNER_TEMP/dist"

@@ -98,6 +98,107 @@ fn a_nested_repository_is_included() {
     assert_ne!(first, print_of(&sandbox, &repo));
 }
 
+fn repo_that_ignores(sandbox: &Sandbox, patterns: &str) -> std::path::PathBuf {
+    let repo = sandbox.path("repo");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    fs::write(repo.join(".gitignore"), patterns).unwrap();
+    git(&repo, &["add", ".gitignore"]);
+    git(&repo, &["commit", "-qm", "first"]);
+    repo
+}
+
+#[test]
+fn an_ignored_file_that_is_added_edited_or_deleted_changes_the_hash() {
+    for name in [".env", "sub/.env", "out/deep/settings", "with space.env"] {
+        let sandbox = Sandbox::new();
+        let repo = repo_that_ignores(&sandbox, "*.env\nout/\n");
+        sandbox.write("repo/sub/new.txt", "untracked, next to an ignored file");
+        let without = print_of(&sandbox, &repo);
+        sandbox.write(&format!("repo/{name}"), "KEY=one");
+        let added = print_of(&sandbox, &repo);
+        assert_ne!(without, added, "{name} added");
+        assert_eq!(added, print_of(&sandbox, &repo), "{name} unchanged");
+        // Same length, so only the content tells.
+        sandbox.write(&format!("repo/{name}"), "KEY=two");
+        let edited = print_of(&sandbox, &repo);
+        assert_ne!(added, edited, "{name} edited");
+        fs::remove_file(repo.join(name)).unwrap();
+        assert_ne!(edited, print_of(&sandbox, &repo), "{name} deleted");
+    }
+}
+
+#[test]
+fn the_content_of_an_ignored_file_is_never_printed() {
+    let sandbox = Sandbox::new();
+    let repo = repo_that_ignores(&sandbox, ".env\n");
+    sandbox.write("repo/.env", "TOKEN=do-not-show");
+    let out = sandbox.run(&["fingerprint", repo.to_str().unwrap()]);
+    let print = out.stdout.trim();
+    assert!(
+        print.len() == 16 && print.chars().all(|c| c.is_ascii_hexdigit()),
+        "{print}"
+    );
+    assert_eq!(out.stderr, "");
+}
+
+#[test]
+fn ignored_tool_folders_do_not_count() {
+    let sandbox = Sandbox::new();
+    let repo = repo_that_ignores(&sandbox, "node_modules/\n*.pyc\n.DS_Store\n");
+    let first = print_of(&sandbox, &repo);
+    sandbox.write("repo/node_modules/x/.env", "1");
+    sandbox.write("repo/pkg/node_modules/y.js", "1");
+    sandbox.write("repo/pkg/__pycache__/z.pyc", "1");
+    sandbox.write("repo/.DS_Store", "1");
+    assert_eq!(first, print_of(&sandbox, &repo));
+}
+
+#[test]
+fn a_subfolder_stands_for_its_whole_repository() {
+    let sandbox = Sandbox::new();
+    let repo = repo_that_ignores(&sandbox, ".env\n");
+    sandbox.write("repo/sub/a.txt", "1");
+    let sub = repo.join("sub");
+    let first = print_of(&sandbox, &sub);
+    sandbox.write("repo/.env", "1");
+    let env = print_of(&sandbox, &sub);
+    assert_ne!(first, env, "ignored file above the folder");
+    sandbox.write("repo/sub/a.txt", "2");
+    assert_ne!(
+        env,
+        print_of(&sandbox, &sub),
+        "untracked file in the folder"
+    );
+}
+
+/// A program can hold an ignored file open, such as a database: that must not stop every read scene.
+#[cfg(windows)]
+#[test]
+fn a_locked_ignored_file_is_compared_by_size_and_date() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let sandbox = Sandbox::new();
+    let repo = repo_that_ignores(&sandbox, "data/\n");
+    let file = sandbox.write("repo/data/a.db", "1");
+    sandbox.write("repo/data/z.env", "1");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file)
+        .unwrap();
+    let out = sandbox.run(&["fingerprint", repo.to_str().unwrap()]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("a.db"), "{}", out.stderr);
+    assert_eq!(out.stdout.trim(), print_of(&sandbox, &repo));
+    sandbox.write("repo/data/z.env", "2");
+    assert_ne!(
+        out.stdout.trim(),
+        print_of(&sandbox, &repo),
+        "files after it"
+    );
+    drop(held);
+}
+
 #[test]
 fn a_repository_without_a_commit_works() {
     let sandbox = Sandbox::new();

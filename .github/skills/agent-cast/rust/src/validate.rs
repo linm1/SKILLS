@@ -302,7 +302,7 @@ fn routing(casting: &Casting, source: &str, report: &mut Report) {
 
 fn workflow_files(casting: &Casting, main: &Path, folder: &Path, report: &mut Report) {
     let files: [(PathBuf, &str, &[u64]); 3] = [
-        (main.to_path_buf(), "plan-build-review", &[7]),
+        (main.to_path_buf(), "plan-build-review", &[8]),
         (folder.join("harness-audit.ts"), "harness-audit", &[3, 4, 5]),
         (
             folder.join("cast-drift-watch.ts"),

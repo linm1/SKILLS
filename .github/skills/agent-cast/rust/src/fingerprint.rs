@@ -17,11 +17,15 @@ const SKIPPED_DIRS: [&str; 6] = [
 ];
 
 // DefaultHasher is enough: hashes are only ever compared between runs of the same exe.
-struct Digest(DefaultHasher);
+struct Digest {
+    hash: DefaultHasher,
+    /// Compare a file that cannot be read by its size and date instead of giving up.
+    lenient: bool,
+}
 
 impl Write for Digest {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.write(bytes);
+        self.hash.write(bytes);
         Ok(bytes.len())
     }
 
@@ -33,20 +37,35 @@ impl Write for Digest {
 impl Digest {
     /// The length keeps neighbouring parts from running into each other.
     fn part(&mut self, bytes: &[u8]) {
-        self.0.write_u64(bytes.len() as u64);
-        self.0.write(bytes);
+        self.hash.write_u64(bytes.len() as u64);
+        self.hash.write(bytes);
     }
 
     fn file(&mut self, file: &Path) -> Result<(), String> {
         let fail = |e: io::Error| format!("cannot read {}: {e}", file.display());
         let mut open = fs::File::open(file).map_err(fail)?;
-        self.0.write_u64(open.metadata().map_err(fail)?.len());
+        self.hash.write_u64(open.metadata().map_err(fail)?.len());
         io::copy(&mut open, self).map_err(fail)?;
         Ok(())
     }
 
     /// A file, a link (its target, never followed) or a folder's whole content.
     fn entry(&mut self, path: &Path, relative: &str) -> Result<(), String> {
+        let read = self.read_entry(path, relative);
+        let Err(message) = &read else { return read };
+        if !self.lenient {
+            return read;
+        }
+        eprintln!("WARNING: {message}; only its size and date are compared");
+        self.part(b"unreadable");
+        self.part(relative.as_bytes());
+        if let Ok(found) = fs::symlink_metadata(path) {
+            self.part(format!("{} {:?}", found.len(), found.modified().ok()).as_bytes());
+        }
+        Ok(())
+    }
+
+    fn read_entry(&mut self, path: &Path, relative: &str) -> Result<(), String> {
         let fail = |e: io::Error| format!("cannot read {}: {e}", path.display());
         let kind = fs::symlink_metadata(path).map_err(fail)?.file_type();
         if kind.is_symlink() {
@@ -80,13 +99,23 @@ impl Digest {
                     &format!("{relative}/{}", name.to_string_lossy()),
                 )?;
             }
-        } else {
+        } else if kind.is_file() {
             self.part(b"file");
             self.part(relative.as_bytes());
             self.file(path)?;
+        } else {
+            // A pipe or socket: opening it could wait forever.
+            self.part(b"special");
+            self.part(relative.as_bytes());
         }
         Ok(())
     }
+}
+
+/// In a tool folder, or a file that is skipped everywhere. Git ends a folder's name with "/".
+fn skipped(name: &str) -> bool {
+    let (folders, file) = name.rsplit_once('/').unwrap_or(("", name));
+    file == ".DS_Store" || folders.split('/').any(|f| SKIPPED_DIRS.contains(&f))
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
@@ -105,14 +134,22 @@ fn fingerprint(dir: &Path) -> Result<u64, String> {
     if !dir.is_dir() {
         return Err(format!("{} is not a folder", dir.display()));
     }
-    let mut digest = Digest(DefaultHasher::new());
+    let mut digest = Digest {
+        hash: DefaultHasher::new(),
+        lenient: false,
+    };
     if git(dir, &["rev-parse", "--git-dir"]).is_none() {
         // Links are not followed inside the folder, but the folder itself may be reached through one.
         let root =
             fs::canonicalize(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         digest.entry(&root, "")?;
-        return Ok(digest.0.finish());
+        return Ok(digest.hash.finish());
     }
+    // Git names ignored files from the top of the repository.
+    let top = git(dir, &["rev-parse", "--show-toplevel"])
+        .ok_or_else(|| format!("{} is not in a git working tree", dir.display()))?;
+    let top = String::from_utf8_lossy(&top);
+    let dir = Path::new(top.trim_end_matches(['\r', '\n']));
     let run = |args: &[&str]| {
         git(dir, args).ok_or_else(|| format!("git {} failed in {}", args.join(" "), dir.display()))
     };
@@ -135,7 +172,27 @@ fn fingerprint(dir: &Path) -> Result<u64, String> {
             digest.entry(&dir.join(name), name)?;
         }
     }
-    Ok(digest.0.finish())
+    // Ignored files such as .env: git reports no change to them. Only their hash leaves this program.
+    digest.lenient = true;
+    let status = [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "-uall",
+        "--ignored=matching",
+    ];
+    for entry in run(&status)?.split(|b| *b == 0) {
+        let Some(name) = entry.strip_prefix(b"!! ") else {
+            continue;
+        };
+        let name = String::from_utf8_lossy(name);
+        if !skipped(&name) {
+            let name = name.trim_end_matches('/');
+            digest.entry(&dir.join(name), name)?;
+        }
+    }
+    Ok(digest.hash.finish())
 }
 
 pub fn command(dir: &str) -> i32 {
