@@ -86,6 +86,8 @@ npm test
 
 The next run shows you each new line once and asks before it runs it. Without an approved command the run still works, but its result says `completed_unchecked` instead of `completed`.
 
+A failing test goes back to the builder before any reviewer sees the work, the reviewers are shown which tests or assertions were removed or skipped and which warnings were newly hidden, and `"depth": "small"` in the input takes a shorter path for a small job. When the review rounds run out without approval it asks nothing and returns `approved: false`, under a title that starts with `NOT APPROVED: `; T3 Code still lists such a run as completed. All of this is version 9. Version 8 stays registered until its open runs end, and does none of it.
+
 agent-cast refuses to run when an installed workflow is not the version that came with the skill. The installer keeps such a file and says so; `--update-workflows` replaces it and puts yours in `~/.config/agent-cast/backups`.
 
 `npx skills` copies files only: run the install script in the installed folder afterwards.

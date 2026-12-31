@@ -22,7 +22,7 @@ The exe knows no provider, model or option name. When something new appears, the
 
 ### Testing the workflow
 
-`workflows/test/` runs the real `plan-build-review.ts` against a stand-in for T3, without a model. It is for changing the skill only, and needs Node 24: `node --test "workflows/test/*.test.mjs"`.
+`workflows/test/` runs the real `plan-build-review.ts` against a stand-in for T3, without a model: it answers `agent-cast resolve` itself, runs the shared behaviour on v8 and v9, and runs each body a second time from the stored step results, which must take the same steps. v9 behaviour has its own tests; v8 has none of it. It is for changing the skill only, and needs Node 24: `node --test "workflows/test/*.test.mjs"`.
 
 ### Rebuilding the program
 
