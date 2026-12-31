@@ -77,6 +77,15 @@ It also puts three workflows in T3 Code's `workflows` folder. When Workflows are
 - `cast-drift-watch`, daily at 09:00: checks that agent-cast is complete and unchanged, and asks you only when something is wrong.
 - `harness-audit`, weekly: reads the Claude Code, Codex and Antigravity session files on this PC and keeps only totals (calls, sizes, tokens, tool names). Delete `harness-audit.ts` if you do not want it: agent-cast still runs, but the daily check reports it as missing.
 
+The third, `plan-build-review`, runs only when you or an agent start it. It tests the finished work with the commands you approved, and with no others. To approve one, write it in the text file `~/.config/agent-cast/checks.txt` under the project's folder:
+
+```text
+[C:\code\my-app]
+npm test
+```
+
+Without an approved command the run still works, but its result says `completed_unchecked` instead of `completed`.
+
 agent-cast refuses to run when an installed workflow is not the version that came with the skill. The installer keeps such a file and says so; `--update-workflows` replaces it and puts yours in `~/.config/agent-cast/backups`.
 
 `npx skills` copies files only: run the install script in the installed folder afterwards.
