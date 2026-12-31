@@ -29,6 +29,7 @@ test("a failed check goes back to the builder before any reviewer sees the work"
   const brief = run.briefs["build-check-fix-1"];
   assert.match(brief, /exit code 1[^]*expected two/);
   assert.match(brief, /Do not weaken, skip or delete tests/);
+  assert.match(brief, /must cover all of the work so far, with every explanation/);
   assert.doesNotMatch(brief, /review/i);
 });
 
@@ -82,4 +83,22 @@ test("checks that did not run are no failure", async () => {
   const { output } = await run.go();
   assert.deepEqual(run.ran("build"), ["build-start"]);
   assert.equal(output.checkRetries, 0);
+});
+
+test("failed check output reaches the builder only, also in a premise check and a late second reviewer", async () => {
+  const run = new Run();
+  run.approve(run.script("leak", "console.log('postgres://user:hunter2'); process.exit(1)"));
+  run.payload.depth = "small";
+  run.payload.maxReviewRounds = 3;
+  run.agents.build = (step) => {
+    if (step === "build-fix-1") ["a", "b", "c", "d", "e"].forEach((name) => run.write(`${name}.txt`, name));
+    return built();
+  };
+  const finding = { severity: "P1", rule: "C1", file: "code.txt", issue: "x", trigger: "x", expected: "x", actual: "x", otherPlaces: [], suggestedFix: "x" };
+  run.agents.review = () => ({ verdict: "changes_requested", summary: "no", findings: [finding] });
+  await run.go();
+  assert.deepEqual(run.ran("premise"), ["premise-opus-2"]);
+  assert.ok(run.ran("review-neon").length > 0, run.names);
+  const others = Object.keys(run.briefs).filter((name) => !name.startsWith("build-"));
+  for (const name of others) assert.doesNotMatch(run.briefs[name], /hunter2/, name);
 });

@@ -72,6 +72,7 @@ const named = (name) => {
 };
 const checked = (returns, value, name) => {
   assert.ok(returns.check(value), `${name} does not fit its schema: ${JSON.stringify(value)}`);
+  for (const [key, v] of Object.entries(value ?? {})) assert.notEqual(v, undefined, `${name} stores ${key} as undefined, which JSON cannot hold`);
   return JSON.parse(JSON.stringify(value));
 };
 /** Stores the result of a named call; on the replay, gives it back without doing the work again. */

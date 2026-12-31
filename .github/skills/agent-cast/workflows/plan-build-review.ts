@@ -3027,6 +3027,7 @@ function buildCheckFixBriefV9(checks: ChecksT, remainingConsults: number): strin
   return [
     "The checks the workflow ran after your hand-in did not pass.",
     "Fix the cause, re-run the verification suite, and submit `status: \"done\"`.",
+    "This hand-in replaces your last one: `summary` and `changedFiles` must cover all of the work so far, with every explanation you gave before.",
     "Do not weaken, skip or delete tests, and do not hide warnings, to get a pass. If a check cannot pass for a reason outside this task, submit `status: \"blocked\"`.",
     consultHint,
     BLOCKED_RULE,
@@ -3444,6 +3445,11 @@ function modelsForShortPath(
   const scouts = (cast.scenes?.scout ?? []) as CastTargetV7[];
   const resolved = (target: CastTargetV7 | undefined) =>
     target?.providerInstanceId && target.model ? toAgentModel("optional", target) : undefined;
+  // A missing role has no key: the step's result is stored as JSON.
+  const optional = (role: string, target: CastTargetV7 | undefined) => {
+    const model = resolved(target);
+    return model ? { [role]: model } : {};
+  };
   const second: CastTargetV7 = cast.roles?.second_reviewer ?? {};
   const reviewer = toAgentModel("review", scene("review"));
   const factChecker = (): ReturnType<typeof toAgentModel> => {
@@ -3457,10 +3463,10 @@ function modelsForShortPath(
     sol: reviewer,
     neonReviewer: resolved(second) ?? reviewer,
     ...(resolved(second) ? {} : { neonReviewerError: `Cannot resolve the second_reviewer model: ${second.error ?? "missing from the agent-cast output"}` }),
-    neon: resolved(scene("plan")),
-    neonOptions: resolved(scene("options")),
-    scout: resolved(scouts[0]),
-    helium: resolved(scouts[1]),
+    ...optional("neon", scene("plan")),
+    ...optional("neonOptions", scene("options")),
+    ...optional("scout", scouts[0]),
+    ...optional("helium", scouts[1]),
     ...(needsFactChecker ? { factChecker: factChecker() } : {}),
     ...(cast.warnings?.length ? { warnings: cast.warnings } : {}),
   };
