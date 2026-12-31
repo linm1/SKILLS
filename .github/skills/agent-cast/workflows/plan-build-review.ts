@@ -23,6 +23,10 @@
  * shown as text and never run. "completed" means the approved commands passed on the
  * files that were reviewed; without an approved command the result is "completed_unchecked".
  *
+ * Version 9 is what a new run uses. Version 8 stays registered until its open runs end, and has none of this:
+ *   - Rounds used up without approval: nothing is asked. The run returns `status: "not_approved"` and
+ *     `approved: false`; its title starts with "NOT APPROVED: ". T3 still shows it as completed: it ended.
+ *
  * To change the steps while runs are unfinished, register the new body under a higher version and keep the
  * old one until they end.
  *
@@ -2997,13 +3001,20 @@ definePlanBuildReviewV6(8, ["sol", "neon"]);
 // ── Version 9 ───────────────────────────────────────────────────────────────
 // Version 8 above stays as it is until its open runs end.
 
+const WorkflowOutputV9 = Schema.Struct({
+  ...WorkflowOutputV5.fields,
+  status: Schema.Literals(["completed", "completed_unchecked", "not_approved"]),
+  approved: Schema.Boolean,
+  notApprovedReason: Schema.NullOr(Schema.String),
+});
+
 function definePlanBuildReviewV9(version: number, reviewerOrder: readonly ReviewerId[]) {
   return workflow(
     "plan-build-review",
     {
       version,
       payload: PayloadV6,
-      returns: WorkflowOutputV5,
+      returns: WorkflowOutputV9,
       asks: {
         planApproval: "Approve verified plan?",
         escalation: "Resolve pipeline blocker?",
@@ -3020,7 +3031,8 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       const shortTitle = payload.title ?? payload.task.split("\n")[0].slice(0, 120);
       const attachedSkillSet = new Set<string>();
 
-      yield* title(`Plan-Build-Review: ${shortTitle}`);
+      const runTitle = `Plan-Build-Review: ${shortTitle}`;
+      yield* title(runTitle);
 
       // First, before any agent could edit the file. The payload cannot add commands: agents write payloads too.
       const listed = yield* step(
@@ -3177,7 +3189,8 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
 
       const warningTags = castWarnings.length > 0 ? ["cast-warning"] : [];
       const uncheckedTags = approved.commands.length === 0 ? ["no-approved-checks"] : [];
-      yield* tags(["plan-build-review", `v${version}`, `depth-${depth}`, ...reviewers, ...warningTags, ...uncheckedTags]);
+      const runTags = ["plan-build-review", `v${version}`, `depth-${depth}`, ...reviewers, ...warningTags, ...uncheckedTags];
+      yield* tags(runTags);
 
       // ── Stage 1a: Parallel Blind Planning (Opus + Neon Options) ──────────────
 
@@ -3627,13 +3640,12 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       let review: ReviewT | undefined;
       let checks: ChecksT | undefined;
       let deliveredDir = "";
+      let reviewersObject = false;
 
-      const output = (
-        status: (typeof WorkflowOutput.Type)["status"],
-        finalReview: ReviewT,
-        finalChecks: ChecksT,
-      ) => ({
-        status,
+      const output = (finalReview: ReviewT, finalChecks: ChecksT, notApprovedReason: string | null = null) => ({
+        status: notApprovedReason ? "not_approved" : finalChecks.state === "passed" ? "completed" : "completed_unchecked",
+        approved: notApprovedReason === null,
+        notApprovedReason,
         depth,
         workingDir: deliveredDir || build.workingDir,
         planSummary: plan.summary,
@@ -3684,16 +3696,13 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             checks = { ...roundChecks, state: "failed", reason: [roundChecks.reason, reason].filter(Boolean).join(" ") };
           }
         }
-        review = applyChecks(
-          mergeReviews(
-            steps.map((stepResult, i) => ({ label: reviewerModels[reviewers[i]].model, review: stepResult.value })),
-          ),
-          checks,
+        const merged = mergeReviews(
+          steps.map((stepResult, i) => ({ label: reviewerModels[reviewers[i]].model, review: stepResult.value })),
         );
+        reviewersObject = merged.verdict !== "approved";
+        review = applyChecks(merged, checks);
 
-        if (review.verdict === "approved") {
-          return output(checks.state === "passed" ? "completed" : "completed_unchecked", review, checks);
-        }
+        if (review.verdict === "approved") return output(review, checks);
 
         if (round < maxReviewRounds) {
           const fixStep = yield* withinSub(
@@ -3717,33 +3726,14 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         return yield* stop("code review did not run");
       }
 
-      const finalDecision = yield* ask("review-unresolved", {
-        kind: "escalation",
-        title:
-          checks.state === "failed"
-            ? `The approved checks do not pass after ${reviewRounds} round(s). Accept the work anyway or stop?`
-            : `Reviewers still requested changes after ${reviewRounds} round(s). Accept as-is or stop?`,
-        choices: ["accept", "stop"],
-        data: {
-          depth,
-          workingDir: deliveredDir || build.workingDir,
-          checks,
-          reviewSummary: review.summary,
-          findings: review.findings,
-        },
-        timeout: "2 days",
-      });
-
-      if (Option.isNone(finalDecision) || finalDecision.value.choice !== "accept") {
-        const unresolved = checks.state === "failed" ? "the approved checks do not pass" : "review unresolved";
-        return yield* stop(`stopped: ${unresolved} after ${reviewRounds} round(s)`);
-      }
-
-      return output(
-        checks.state === "failed" ? "accepted_without_passing_checks" : "completed_with_open_findings",
-        review,
-        checks,
-      );
+      // T3 shows this run as completed, so its title and a tag say what the result is.
+      const unmet = [
+        checks.state === "failed" ? "the approved checks do not pass" : "",
+        reviewersObject ? "reviewers still request changes" : "",
+      ].filter(Boolean);
+      yield* title(`NOT APPROVED: ${runTitle}`);
+      yield* tags([...runTags, "not-approved"]);
+      return output(review, checks, `${unmet.join(" and ")} after ${reviewRounds} round(s)`);
     }),
   );
 }

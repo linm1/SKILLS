@@ -51,6 +51,7 @@ Check that child threads appear under the parent's Subagents tab and no extra `c
 - [ ] **G6**: Check and review stop at 2 rounds.
 - [ ] **plan-build-review v9**: a new run uses v9 (v8 stays registered until its open runs end), names no model, and takes every model from `agent-cast resolve` in its first step, plus `environment`, `buildEnvironment`, `factCheckModel` (`sol` default / `astra63` opt-in), subscription pools, and mandatory skills.
 - [ ] **Approved checks**: a new line in `checks.txt` raises one question before any agent starts, and none in the next run. With a passing command a small run ends as `completed` and its result holds the exit code and the commit. With a failing one it never does. Without one it ends as `completed_unchecked` and names the lines to add.
+- [ ] **Not approved**: a run whose review rounds are used up asks nothing, ends with `approved: false` and `status: "not_approved"`, and its title starts with `NOT APPROVED: `.
 - [ ] **Worktree build**: with `workspace: "worktree"` the result's `checks.workingDir` is the builder's own worktree.
 - [ ] **Blocked builder**: a task that cannot be done raises a question with the reason, and no reviewer starts.
 - [ ] **cast-drift-watch v3**: keeps v1-v2 intact without a trigger, runs `agent-cast validate` in a zero-token `step`, skips when clean, and asks otherwise. "Repair" re-links and puts the skill's workflows back; the old files are in `~/.config/agent-cast/backups`.

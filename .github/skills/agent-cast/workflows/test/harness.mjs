@@ -194,6 +194,9 @@ childProcess.execFile = (command, ...rest) => {
 };
 syncBuiltinESMExports();
 
+/** Neither version may approve: version 8 asks and stops without an answer, version 9 says so in its result. */
+export const notApproved = ({ ended, output }) => ended === "stopped" || output.approved === false;
+
 /** The version that a `shared` test is running. */
 let preferred;
 /** A test of behaviour that both versions have: `new Run()` inside it runs that version. */

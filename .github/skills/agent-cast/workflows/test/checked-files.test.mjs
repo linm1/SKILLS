@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { approve, built, Run, shared as test } from "./harness.mjs";
+import { approve, built, notApproved, Run, shared as test } from "./harness.mjs";
 
 test("files that change after the checks ran take the result away", async () => {
   for (const [name, text] of [["code.txt", "changed late"], ["new.txt", "added late"]]) {
     const run = new Run();
     run.approve(run.script("ok", ""));
     run.agents.review = (step) => (run.write(name, `${text} ${step}`), approve);
-    const { ended } = await run.go();
-    assert.equal(ended, "stopped", name);
+    assert.ok(notApproved(await run.go()), name);
     assert.match(run.briefs["build-fix-1"], /Files changed after the checks ran/);
   }
 });
@@ -24,7 +23,7 @@ test("a check may write ignored files, but not add to or change the work", async
   ]) {
     const run = new Run();
     run.approve(run.script("write", code));
-    assert.equal((await run.go()).ended, "stopped", name);
+    assert.ok(notApproved(await run.go()), name);
     assert.match(run.briefs["build-fix-1"], new RegExp(`added or changed files[^]*${name}`));
   }
 });
