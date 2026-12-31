@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
-import { approve, built, Run } from "./harness.mjs";
+import { approve, built, Run, shared as test } from "./harness.mjs";
 
 test("files that change after the checks ran take the result away", async () => {
   for (const [name, text] of [["code.txt", "changed late"], ["new.txt", "added late"]]) {

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { built, Run } from "./harness.mjs";
+import { built, Run, shared as test } from "./harness.mjs";
 
 const stuck = (more) => built({ status: "blocked", blockedReason: "the database password is missing", ...more });
 const question = (more) => built({ status: "consult_opus", consultQuestion: "which way?", ...more });

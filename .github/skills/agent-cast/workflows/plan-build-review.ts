@@ -2992,4 +2992,760 @@ function definePlanBuildReviewV6(version: number, reviewerOrder: readonly Review
   );
 }
 
-export default definePlanBuildReviewV6(8, ["sol", "neon"]);
+definePlanBuildReviewV6(8, ["sol", "neon"]);
+
+// ── Version 9 ───────────────────────────────────────────────────────────────
+// Version 8 above stays as it is until its open runs end.
+
+function definePlanBuildReviewV9(version: number, reviewerOrder: readonly ReviewerId[]) {
+  return workflow(
+    "plan-build-review",
+    {
+      version,
+      payload: PayloadV6,
+      returns: WorkflowOutputV5,
+      asks: {
+        planApproval: "Approve verified plan?",
+        escalation: "Resolve pipeline blocker?",
+        checkApproval: "Run these test commands?",
+      },
+    },
+    Effect.fn(function* (payload, run) {
+      const useWorktree = payload.workspace !== "root";
+      const worktreeBaseRef = payload.baseRef ?? "origin/main";
+      const maxConsults = clamp(payload.maxConsults ?? 3, 0, 6);
+      const researchMode = payload.researchMode === true;
+      const defaultEnv = payload.environment?.trim() || undefined;
+      const buildEnv = payload.buildEnvironment?.trim() || defaultEnv;
+      const shortTitle = payload.title ?? payload.task.split("\n")[0].slice(0, 120);
+      const attachedSkillSet = new Set<string>();
+
+      yield* title(`Plan-Build-Review: ${shortTitle}`);
+
+      // First, before any agent could edit the file. The payload cannot add commands: agents write payloads too.
+      const listed = yield* step(
+        "approved-checks",
+        { returns: ApprovedChecks },
+        Effect.gen(function* () {
+          const found = yield* Effect.promise(async () => readListedChecks(resolveProjectCheckoutDir(payload.project)));
+          const project = normalizeForContainment(realFolder(found.projectDir));
+          // A line that is gone when a run starts is forgotten: if it comes back later, the user is asked again.
+          const kept = yield* confirmedChecks.update((current) =>
+            (Option.isNone(current) ? [] : current.value).filter(
+              (entry) => entry.project !== project || found.commands.includes(entry.command),
+            ),
+          );
+          const confirmed = (Option.isNone(kept) ? [] : kept.value)
+            .filter((entry) => entry.project === project)
+            .map((entry) => entry.command);
+          return {
+            ...found,
+            unconfirmed: found.commands.filter((command) => !confirmed.includes(command)),
+          };
+        }),
+      );
+      let approved: ApprovedChecksT = {
+        ...listed,
+        commands: listed.commands.filter((command) => !listed.unconfirmed.includes(command)),
+      };
+      if (listed.unconfirmed.length > 0 && !buildEnv) {
+        const confirmation = yield* ask("confirm-checks", {
+          kind: "checkApproval",
+          // Never shortened: the user must see all of what they approve.
+          title: `May this workflow run these ${listed.unconfirmed.length} test commands in ${listed.projectDir}, now and in later runs? ${listed.unconfirmed.join(" ; ")}`,
+          choices: ["approve", "skip"],
+          data: { project: listed.projectDir, commands: listed.unconfirmed, file: listed.file },
+          timeout: "2 days",
+        });
+        if (Option.isSome(confirmation) && confirmation.value.choice === "approve") {
+          yield* step(
+            "save-confirmed-checks",
+            { returns: Schema.Number },
+            Effect.gen(function* () {
+              const project = normalizeForContainment(realFolder(listed.projectDir));
+              yield* confirmedChecks.update((current) => [
+                ...(Option.isNone(current) ? [] : current.value),
+                ...listed.unconfirmed.map((command) => ({ project, command })),
+              ]);
+              return listed.unconfirmed.length;
+            }),
+          );
+          approved = { ...listed, unconfirmed: [] };
+        }
+      }
+
+      // shortcut: runs in a linked environment still resolve from this machine's local catalog, upgrade by passing the remote orchestrator_capabilities.
+      const models = yield* step(
+        "resolve-models",
+        { returns: ResolvedModelsV7 },
+        Effect.promise(async () => modelsFromResolution(await runResolveCast(), payload.factCheckModel)),
+      );
+      const factModel = models.factChecker;
+      const scoutLenses = SCOUT_LENSES_V5.map((lens) => {
+        const model = models[lens.role];
+        return { ...lens, model, label: `${model.model} — ${lens.label}` };
+      });
+      const reviewerModels = { sol: models.sol, neon: models.neonReviewer };
+      const castWarnings: readonly string[] = models.warnings ?? [];
+      const ref = (model: { instanceId: string; model: string }) => `${model.instanceId}/${model.model}`;
+      // Added to the metadata every brief carries: the briefs name roles by their usual model.
+      const castNote = `\nCast for this run: lead=${ref(models.opus)}, planner=${ref(models.neon)}, worker=${ref(models.sonnet)}, reviewer=${ref(models.sol)}. Where a brief says Opus, Neon, Sonnet, Sol, Haiku or Helium it means that role.${castWarnings.length > 0 ? ` Warnings: ${castWarnings.join(" | ")}` : ""}`;
+
+      // ── Stage 0a: Deterministic Repo Snapshot + Skill Inventory ──────────────
+
+      const repoSnapshot = yield* step(
+        "repo-snapshot",
+        { returns: RepoSnapshotV5 },
+        Effect.gen(function* () {
+          const allRuns = yield* runs({ workflow: "plan-build-review" });
+          const activePeers = allRuns.filter(
+            (r) => r.id !== run.id && (r.status === "running" || r.status === "waiting"),
+          ).length;
+          const envNote = defaultEnv ? `, env=${defaultEnv}` : "";
+          const t3Metadata = `run=${run.id}, version=v${version}, workspace=${useWorktree ? "worktree" : "root"}${envNote}, activePeers=${activePeers}, historicalRuns=${allRuns.length}${castNote}`;
+          const base = yield* Effect.promise(() =>
+            collectRepoSnapshot({
+              targetDir: resolveProjectCheckoutDir(payload.project),
+              heading: "Pre-Fetched Repo Snapshot",
+              includeRepoOverview: true,
+              t3Metadata,
+              maxDigestChars: MAX_PRE_SCOUT_DIGEST_CHARS,
+              checkoutVerified: !defaultEnv,
+              pinnedBaseRef: useWorktree ? worktreeBaseRef : undefined,
+            }),
+          );
+          const skillsRoot = getGlobalSkillsRoot();
+          const availableSkills = listAvailableSkillNames(skillsRoot);
+          return {
+            ...base,
+            skillsRoot,
+            availableSkills,
+          };
+        }),
+      );
+
+      const pickSkills = (stage: SkillStageV5) => {
+        const chosen = selectSkillsForStage(stage, payload.task, repoSnapshot.availableSkills, payload.extraSkills);
+        for (const s of chosen) attachedSkillSet.add(s);
+        return chosen;
+      };
+
+      const scoutSkills = pickSkills("scout");
+      const planSkills = pickSkills("plan");
+      const optionsSkills = pickSkills("options");
+      const checkSkills = pickSkills("check");
+      const workSkills = pickSkills("work");
+      const reviewSkills = pickSkills("review");
+
+      // ── Stage 0b: Parallel Dual-Subscription Scouts (Haiku + Helium) ───────
+
+      const scoutAttempts = yield* Effect.all(
+        scoutLenses.map((lens) =>
+          withinSub(
+            lens.model,
+            agent.try(`scout-${lens.id}`, {
+              project: payload.project,
+              model: lens.model,
+              workspace: { type: "root" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              ...(defaultEnv ? { environment: defaultEnv } : {}),
+              title: `Scout (${lens.label}): ${shortTitle}`,
+              brief: buildScoutBriefV5(payload.task, lens, scoutSkills, repoSnapshot, researchMode),
+              returns: ScoutReport,
+              timeout: "15 minutes",
+            }),
+          ),
+        ),
+        { concurrency: scoutLenses.length },
+      );
+
+      const scouts: LabeledScout[] = [];
+      scoutAttempts.forEach((attempt, i) => {
+        if (attempt.outcome === "done") scouts.push({ label: scoutLenses[i].label, report: attempt.value });
+      });
+
+      const depth: Depth =
+        payload.depth !== undefined && payload.depth !== "auto" ? payload.depth : estimateDepth(scouts);
+      const defaults = DEPTH_DEFAULTS[depth];
+      const maxPlanRounds = clamp(payload.maxPlanRounds ?? defaults.planRounds, 0, 5);
+      const maxReviewRounds = clamp(payload.maxReviewRounds ?? defaults.reviewRounds, 1, 5);
+      const reviewers = reviewerOrder.slice(0, defaults.reviewerCount);
+      if (reviewers.includes("neon") && models.neonReviewerError) {
+        return yield* stop(models.neonReviewerError);
+      }
+
+      const warningTags = castWarnings.length > 0 ? ["cast-warning"] : [];
+      const uncheckedTags = approved.commands.length === 0 ? ["no-approved-checks"] : [];
+      yield* tags(["plan-build-review", `v${version}`, `depth-${depth}`, ...reviewers, ...warningTags, ...uncheckedTags]);
+
+      // ── Stage 1a: Parallel Blind Planning (Opus + Neon Options) ──────────────
+
+      const [opusDraftStep, neonPlanAttempt] = yield* Effect.all(
+        [
+          withinSub(
+            models.opus,
+            agent("plan-draft-opus", {
+              project: payload.project,
+              model: models.opus,
+              workspace: { type: "root" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              ...(defaultEnv ? { environment: defaultEnv } : {}),
+              title: `${models.opus.model} Plan Draft: ${shortTitle}`,
+              brief: [
+                buildPlanDraftBrief(payload.task, scouts, repoSnapshot),
+                ...formatAttachedSkillsBlock(planSkills, repoSnapshot.skillsRoot),
+              ].join("\n"),
+              returns: PlanResult,
+              timeout: "45 minutes",
+            }),
+          ),
+          withinSub(
+            models.neon,
+            agent.try("plan-options-neon", {
+              project: payload.project,
+              model: models.neon,
+              workspace: { type: "root" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              ...(defaultEnv ? { environment: defaultEnv } : {}),
+              title: `${models.neon.model} Plan & Options: ${shortTitle}`,
+              brief: buildNeonPlanOptionsBriefV5(payload.task, scouts, optionsSkills, repoSnapshot),
+              returns: NeonOptionsResult,
+              timeout: "30 minutes",
+            }),
+          ),
+        ],
+        { concurrency: 2 },
+      );
+
+      const opusThread = opusDraftStep.thread;
+      let neonOptionsUsed = neonPlanAttempt.outcome === "done" ? 1 : 0;
+      const initialNeonOptions = neonPlanAttempt.outcome === "done" ? neonPlanAttempt.value : undefined;
+
+      // ── Stage 1b: Opus Synthesizes Draft + Neon Options ──────────────────────
+
+      const synthStep = yield* withinSub(
+        models.opus,
+        agent("plan-synthesize-opus", {
+          thread: opusThread,
+          brief: buildOpusPlanSynthesizeBriefV5(
+            payload.task,
+            opusDraftStep.value,
+            initialNeonOptions,
+            planSkills,
+            repoSnapshot,
+          ),
+          returns: PlanResult,
+          timeout: "30 minutes",
+        }),
+      );
+
+      let plan = synthStep.value;
+      let factCheckRounds = 0;
+      let factCheck: FactCheckT = {
+        verdict: "approved",
+        summary: `Codex fact-check skipped (depth: ${depth}).`,
+        factualMismatches: [],
+        blockingIssues: [],
+        suggestions: [],
+        couldNotVerify: [],
+      };
+
+      // ── Stage 1c: Codex Fact-Check Loop ──────────────────────────────────────
+
+      for (let round = 1; round <= maxPlanRounds; round++) {
+        factCheckRounds = round;
+        const factStep = yield* withinSub(
+          factModel,
+          agent(`fact-check-plan-${round}`, {
+            project: payload.project,
+            model: factModel,
+            workspace: { type: "root" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            ...(defaultEnv ? { environment: defaultEnv } : {}),
+            title: `${factModel.model} Fact-Check #${round}: ${shortTitle}`,
+            brief: buildFactCheckBriefV5(payload.task, plan, round, checkSkills, repoSnapshot, factModel.model),
+            returns: FactCheckResult,
+            timeout: "30 minutes",
+          }),
+        );
+        factCheck = factStep.value;
+
+        if (factCheck.verdict === "approved") break;
+
+        if (round < maxPlanRounds) {
+          let roundOptions: NeonOptionsT | undefined;
+          if (factCheck.blockingIssues.length > 0) {
+            const neonBlockerAttempt = yield* withinSub(
+              models.neonOptions,
+              agent.try(`options-neon-${round}`, {
+                project: payload.project,
+                model: models.neonOptions,
+                workspace: { type: "root" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                ...(defaultEnv ? { environment: defaultEnv } : {}),
+                title: `${models.neonOptions.model} Options on Plan Blockers #${round}: ${shortTitle}`,
+                brief: buildNeonFactOptionsBriefV5(payload.task, plan, factCheck, round, optionsSkills, repoSnapshot),
+                returns: NeonOptionsResult,
+                timeout: "25 minutes",
+              }),
+            );
+            if (neonBlockerAttempt.outcome === "done") {
+              neonOptionsUsed += 1;
+              roundOptions = neonBlockerAttempt.value;
+            }
+          }
+
+          const reviseStep = yield* withinSub(
+            models.opus,
+            agent(`plan-revise-${round}`, {
+              thread: opusThread,
+              brief: buildOpusFactReviseBriefV5(factCheck, roundOptions, round, planSkills, repoSnapshot, factModel.model),
+              returns: PlanResult,
+              timeout: "30 minutes",
+            }),
+          );
+          plan = reviseStep.value;
+        }
+      }
+
+      if (factCheck.verdict !== "approved") {
+        const decision = yield* ask("plan-disagreement", {
+          kind: "escalation",
+          title: `${factModel.model} still flagged ${factCheck.blockingIssues.length} plan issue(s) and ${factCheck.factualMismatches.length} mismatch(es) after ${factCheckRounds} round(s). Proceed to build anyway?`,
+          choices: ["proceed", "stop"],
+          data: {
+            planSummary: plan.summary,
+            factCheckSummary: factCheck.summary,
+            factualMismatches: factCheck.factualMismatches,
+            blockingIssues: factCheck.blockingIssues,
+          },
+          timeout: "2 days",
+        });
+        if (Option.isNone(decision) || decision.value.choice !== "proceed") {
+          return yield* stop("stopped: plan fact-check unresolved");
+        }
+      }
+
+      // ── Optional Human Plan Approval Gate ────────────────────────────────────
+
+      if (payload.requirePlanApproval) {
+        const approval = yield* ask("approve-plan", {
+          kind: "planApproval",
+          title: `Approve verified plan for: ${shortTitle}?`,
+          choices: ["approve", "stop"],
+          data: {
+            depth,
+            planSummary: plan.summary,
+            acceptanceCriteria: plan.acceptanceCriteria,
+            verificationCommands: plan.verificationCommands,
+            factCheckVerdict: factCheck.verdict,
+            factCheckSummary: factCheck.summary,
+          },
+          timeout: "2 days",
+        });
+        if (Option.isNone(approval) || approval.value.choice !== "approve") {
+          return yield* stop("plan not approved");
+        }
+      }
+
+      // ── Stage 2: Sonnet Worktree Build + Neon Options -> Opus Ruling ─────────
+
+      const buildWorkspace = useWorktree
+        ? { type: "worktree" as const, baseRef: worktreeBaseRef, startFromOrigin: true }
+        : { type: "root" as const };
+
+      const verificationSummary: VerificationT = {
+        verdict: factCheck.verdict,
+        summary: factCheck.summary,
+        blockingIssues: factCheck.blockingIssues,
+        suggestions: factCheck.suggestions,
+      };
+
+      let consultsUsed = 0;
+      let blockedCount = 0;
+
+      const buildStep = yield* withinSub(
+        models.sonnet,
+        agent("build-start", {
+          project: payload.project,
+          model: models.sonnet,
+          workspace: buildWorkspace,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          ...(buildEnv ? { environment: buildEnv } : {}),
+          title: `${models.sonnet.model} Build: ${shortTitle}`,
+          brief: [
+            buildSonnetStartBrief(payload.task, plan, verificationSummary, maxConsults, repoSnapshot, useWorktree, approved.commands),
+            ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
+          ].join("\n"),
+          returns: BuildStepResult,
+          timeout: "2 hours",
+        }),
+      );
+
+      const sonnetThread = buildStep.thread;
+      let build = buildStep.value;
+
+      const captureCheckoutSnapshotV6 = (stepName: string, heading: string, phaseLabel: string) =>
+        step(
+          stepName,
+          { returns: RepoSnapshotV5 },
+          Effect.promise(async () => {
+            if (buildEnv) {
+              const req: SnapshotRequest = {
+                targetDir: build.workingDir.trim(),
+                heading,
+                includeRepoOverview: false,
+                t3Metadata: `run=${run.id}, version=v${version}, ${phaseLabel}, env=${buildEnv}, workspace=${useWorktree ? "worktree" : "root"}${castNote}`,
+                maxDigestChars: MAX_REVIEW_DIGEST_CHARS,
+                checkoutVerified: false,
+                warning: `Remote linked environment (${buildEnv}) active; inspect ${build.workingDir} on that environment.`,
+              };
+              const empty = createEmptySnapshotData(req, repoSnapshot.codeModeScript);
+              return {
+                ...empty,
+                digest: formatSnapshotDigest(empty, req.heading, req.maxDigestChars),
+                skillsRoot: repoSnapshot.skillsRoot,
+                availableSkills: repoSnapshot.availableSkills,
+              };
+            }
+            const trusted = await resolveTrustedCheckoutDir({
+              projectRef: payload.project,
+              useWorktree,
+              sonnetThread,
+              reportedWorkingDir: build.workingDir,
+            });
+            const pinnedBaseSha = useWorktree
+              ? repoSnapshot.baseRefSha || repoSnapshot.headSha || undefined
+              : repoSnapshot.headSha || undefined;
+            const snap = await collectRepoSnapshot({
+              targetDir: trusted.targetDir,
+              heading,
+              includeRepoOverview: false,
+              t3Metadata: `run=${run.id}, version=v${version}, ${phaseLabel}, workspace=${useWorktree ? "worktree" : "root"}${castNote}`,
+              maxDigestChars: MAX_REVIEW_DIGEST_CHARS,
+              checkoutVerified: trusted.checkoutVerified,
+              baseSha: pinnedBaseSha,
+              baseRef: useWorktree ? worktreeBaseRef : undefined,
+              warning: trusted.warning,
+            });
+            return {
+              ...snap,
+              skillsRoot: repoSnapshot.skillsRoot,
+              availableSkills: repoSnapshot.availableSkills,
+            };
+          }),
+        );
+
+      const resolveConsultLoopV6 = Effect.fn(function* (phaseTag: string, fallbackSnapshot?: RepoSnapshotV5T) {
+        let latestSnapshot = fallbackSnapshot ?? repoSnapshot;
+        // Every hand-in passes here, and only "done" gets out: a question that stays open counts as blocked.
+        while (!isDone(build)) {
+          while (build.status === "consult_opus" && consultsUsed < maxConsults) {
+            consultsUsed += 1;
+            const remaining = maxConsults - consultsUsed;
+
+            const consultSnapshot = yield* captureCheckoutSnapshotV6(
+              `consult-snapshot-${consultsUsed}`,
+              "Pre-Fetched Mid-Build Diff Snapshot",
+              `consult=${consultsUsed}`,
+            );
+            latestSnapshot = consultSnapshot;
+
+            const neonConsultAttempt = yield* withinSub(
+              models.neonOptions,
+              agent.try(`consult-neon-${consultsUsed}`, {
+                project: payload.project,
+                model: models.neonOptions,
+                workspace: { type: "root" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                ...(defaultEnv ? { environment: defaultEnv } : {}),
+                title: `${models.neonOptions.model} Options for Consult #${consultsUsed}: ${shortTitle}`,
+                brief: buildNeonConsultOptionsBriefV5(build, consultsUsed, optionsSkills, consultSnapshot),
+                returns: NeonOptionsResult,
+                timeout: "20 minutes",
+              }),
+            );
+            const neonConsultOptions = neonConsultAttempt.outcome === "done" ? neonConsultAttempt.value : undefined;
+            if (neonConsultOptions) neonOptionsUsed += 1;
+
+            const consultStep = yield* withinSub(
+              models.opus,
+              agent(`consult-opus-${consultsUsed}`, {
+                thread: opusThread,
+                brief: buildOpusConsultWithNeonBriefV5(
+                  build,
+                  neonConsultOptions,
+                  consultsUsed,
+                  remaining,
+                  planSkills,
+                  consultSnapshot,
+                ),
+                returns: OpusConsultResult,
+                timeout: "30 minutes",
+              }),
+            );
+
+            const resumeStep = yield* withinSub(
+              models.sonnet,
+              agent(`build-resume-${consultsUsed}`, {
+                thread: sonnetThread,
+                brief: [
+                  buildSonnetResumeBrief(consultStep.value, remaining, consultSnapshot),
+                  ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
+                ].join("\n"),
+                returns: BuildStepResult,
+                timeout: "2 hours",
+              }),
+            );
+            build = resumeStep.value;
+          }
+
+          if (build.status === "consult_opus") {
+            const finalizeBrief = [
+              "Opus consultation budget is exhausted. If you can make a safe, clean choice yourself, finish all edits and verification checks, and submit `status: \"done\"`.",
+              BLOCKED_RULE,
+              ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
+              ...formatSnapshotBlock(latestSnapshot),
+            ].join("\n");
+            const finalizeStep = yield* withinSub(
+              models.sonnet,
+              agent(`build-finalize-${phaseTag}${blockedCount > 0 ? `-${blockedCount}` : ""}`, {
+                thread: sonnetThread,
+                brief: finalizeBrief,
+                returns: BuildStepResult,
+                timeout: "1 hour",
+              }),
+            );
+            build = finalizeStep.value;
+          }
+
+          if (!isDone(build)) {
+            blockedCount += 1;
+            const reason = build.blockedReason?.trim() || build.consultQuestion?.trim() || build.summary;
+            const decision = yield* ask(`build-blocked-${blockedCount}`, {
+              kind: "escalation",
+              title: `The builder is blocked: ${truncateText(reason, MAX_ASK_TITLE_CHARS).text}`,
+              choices: ["continue", "stop"],
+              data: { reason, buildSummary: build.summary, workingDir: build.workingDir, changedFiles: build.changedFiles },
+              timeout: "2 days",
+            });
+            if (Option.isNone(decision) || decision.value.choice !== "continue") {
+              return yield* stop(`stopped: the builder is blocked: ${reason}`);
+            }
+            const unblockStep = yield* withinSub(
+              models.sonnet,
+              agent(`build-unblock-${blockedCount}`, {
+                thread: sonnetThread,
+                brief: buildSonnetUnblockBrief(decision.value.reason, reason),
+                returns: BuildStepResult,
+                timeout: "2 hours",
+              }),
+            );
+            build = unblockStep.value;
+          }
+        }
+      });
+
+      yield* resolveConsultLoopV6("initial");
+
+      // ── Stage 3: Codex Sol Review (plus Neon on "large") & Bounded Fix Loop ─
+
+      const reviewThreads: Partial<Record<ReviewerId, typeof opusThread>> = {};
+      const reviewEnv = buildEnv;
+
+      const runChecksV8 = (round: number) =>
+        step(
+          `checks-${round}`,
+          { returns: ChecksResult },
+          Effect.promise(async (): Promise<ChecksT> => {
+            const notRun = (reason: string): ChecksT => ({
+              state: "not_run",
+              reason,
+              workingDir: "",
+              commit: "",
+              filesHash: "",
+              runs: [],
+            });
+            if (buildEnv) return notRun(`The build is in the linked environment ${buildEnv}. Checks only run on this machine.`);
+            if (approved.commands.length === 0) return notRun(whyNoneApproved(approved, plan.verificationCommands));
+            if (!repoSnapshot.isGitRepo) {
+              return notRun("The project is not in a git repository, so the workflow cannot tell which files a check covered.");
+            }
+            const trusted = await resolveTrustedCheckoutDir({
+              projectRef: payload.project,
+              useWorktree,
+              sonnetThread,
+              reportedWorkingDir: build.workingDir,
+            });
+            if (!trusted.checkoutVerified) {
+              return notRun(`The builder's checkout could not be verified, so nothing was run in it. ${trusted.warning ?? ""}`.trim());
+            }
+            return runApprovedChecks(approved.commands, trusted.targetDir, approved.projectDir);
+          }),
+        );
+
+      const runReviewV6 = (reviewer: ReviewerId, round: number, reviewSnapshot: RepoSnapshotV5T, checks: ChecksT) => {
+        const model = reviewerModels[reviewer];
+        const thread = reviewThreads[reviewer];
+        const name = `review-${reviewer}-${round}`;
+        const skillsBlock = formatAttachedSkillsBlock(reviewSkills, repoSnapshot.skillsRoot);
+        return withinSub(
+          model,
+          thread !== undefined
+            ? agent(name, {
+                thread,
+                brief: [buildReReviewBrief(build, checks, round, useWorktree, reviewSnapshot), ...skillsBlock].join("\n"),
+                returns: CodeReviewResult,
+                timeout: "45 minutes",
+              })
+            : agent(name, {
+                project: payload.project,
+                model,
+                workspace: { type: "root" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                ...(reviewEnv ? { environment: reviewEnv } : {}),
+                title: `${model.model} Review #${round}: ${shortTitle}`,
+                brief: [
+                  buildReviewBrief(model.model, payload.task, plan, build, checks, round, useWorktree, reviewSnapshot),
+                  ...skillsBlock,
+                ].join("\n"),
+                returns: CodeReviewResult,
+                timeout: "45 minutes",
+              }),
+        );
+      };
+
+      let reviewRounds = 0;
+      let review: ReviewT | undefined;
+      let checks: ChecksT | undefined;
+      let deliveredDir = "";
+
+      const output = (
+        status: (typeof WorkflowOutput.Type)["status"],
+        finalReview: ReviewT,
+        finalChecks: ChecksT,
+      ) => ({
+        status,
+        depth,
+        workingDir: deliveredDir || build.workingDir,
+        planSummary: plan.summary,
+        buildSummary: build.summary,
+        reviewSummary: finalReview.summary,
+        scoutsCompleted: scouts.length,
+        planRounds: factCheckRounds,
+        consultsUsed,
+        reviewRounds,
+        changedFiles: build.changedFiles,
+        checks: finalChecks,
+        builderReportedChecks: build.checksRun,
+        openFindings: finalReview.findings,
+        factCheckRounds,
+        neonOptionsUsed,
+        attachedSkillsCount: attachedSkillSet.size,
+      });
+
+      for (let round = 1; round <= maxReviewRounds; round++) {
+        reviewRounds = round;
+
+        const roundChecks = yield* runChecksV8(round);
+        const reviewSnapshot = yield* captureCheckoutSnapshotV6(
+          `review-snapshot-${round}`,
+          "Pre-Fetched Review Diff Snapshot",
+          `reviewRound=${round}`,
+        );
+
+        deliveredDir = reviewSnapshot.targetDir;
+
+        const steps = yield* Effect.all(
+          reviewers.map((reviewer) => runReviewV6(reviewer, round, reviewSnapshot, roundChecks)),
+          { concurrency: reviewers.length },
+        );
+        steps.forEach((stepResult, i) => {
+          reviewThreads[reviewers[i]] = stepResult.thread;
+        });
+
+        checks = roundChecks;
+        if (roundChecks.filesHash) {
+          const hashNow = yield* step(
+            `files-after-review-${round}`,
+            { returns: Schema.String },
+            Effect.promise(async () => filesHash(await checkoutFiles(roundChecks.workingDir))),
+          );
+          if (hashNow !== roundChecks.filesHash) {
+            const reason = "Files changed after the checks ran, so the checks and the review do not cover what is there now.";
+            checks = { ...roundChecks, state: "failed", reason: [roundChecks.reason, reason].filter(Boolean).join(" ") };
+          }
+        }
+        review = applyChecks(
+          mergeReviews(
+            steps.map((stepResult, i) => ({ label: reviewerModels[reviewers[i]].model, review: stepResult.value })),
+          ),
+          checks,
+        );
+
+        if (review.verdict === "approved") {
+          return output(checks.state === "passed" ? "completed" : "completed_unchecked", review, checks);
+        }
+
+        if (round < maxReviewRounds) {
+          const fixStep = yield* withinSub(
+            models.sonnet,
+            agent(`build-fix-${round}`, {
+              thread: sonnetThread,
+              brief: [
+                buildSonnetFixBrief(review, checks, round, maxConsults - consultsUsed, reviewSnapshot),
+                ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
+              ].join("\n"),
+              returns: BuildStepResult,
+              timeout: "2 hours",
+            }),
+          );
+          build = fixStep.value;
+          yield* resolveConsultLoopV6(`fix-${round}`, reviewSnapshot);
+        }
+      }
+
+      if (review === undefined || checks === undefined) {
+        return yield* stop("code review did not run");
+      }
+
+      const finalDecision = yield* ask("review-unresolved", {
+        kind: "escalation",
+        title:
+          checks.state === "failed"
+            ? `The approved checks do not pass after ${reviewRounds} round(s). Accept the work anyway or stop?`
+            : `Reviewers still requested changes after ${reviewRounds} round(s). Accept as-is or stop?`,
+        choices: ["accept", "stop"],
+        data: {
+          depth,
+          workingDir: deliveredDir || build.workingDir,
+          checks,
+          reviewSummary: review.summary,
+          findings: review.findings,
+        },
+        timeout: "2 days",
+      });
+
+      if (Option.isNone(finalDecision) || finalDecision.value.choice !== "accept") {
+        const unresolved = checks.state === "failed" ? "the approved checks do not pass" : "review unresolved";
+        return yield* stop(`stopped: ${unresolved} after ${reviewRounds} round(s)`);
+      }
+
+      return output(
+        checks.state === "failed" ? "accepted_without_passing_checks" : "completed_with_open_findings",
+        review,
+        checks,
+      );
+    }),
+  );
+}
+
+export default definePlanBuildReviewV9(9, ["sol", "neon"]);

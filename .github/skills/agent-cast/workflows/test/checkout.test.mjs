@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
-import { approve, built, git, Run } from "./harness.mjs";
+import { approve, built, git, Run, shared as test } from "./harness.mjs";
 
 test("checks run in the worktree that T3 recorded, not in one the builder names", async () => {
   const run = new Run({ workspace: "worktree" });

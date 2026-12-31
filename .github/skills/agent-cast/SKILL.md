@@ -11,7 +11,7 @@ You are the lead agent. You own the goal, the trade-offs, the synthesis, and the
 
 - **Primary (inside a T3 Code thread):** Use `delegate_task` (`mcp__t3-code__delegate_task` in Claude Code). If `delegate_task` is absent, load it once (`ToolSearch` in Claude Code, `tool_search` + `tool_call` in ACP agents).
 - **Fallback (external MCP / non-thread session):** When `delegate_task` is unavailable, use `t3_thread_launch` with `notifyOnCompletion: true`, `modelSelection` (`{ instanceId, model, options }`), `workspaceStrategy`, optional `environmentId`, and the exact same `Task text` + `Recommended skills` block. Never poll in a loop; await completion or call `t3_thread_wait`, then read `t3_thread_read`.
-- For long multi-stage pipelines (scout -> plan -> verify -> build -> review with durable checkpoints and Opus mid-build consults), use the durable T3 workflow `plan-build-review` (v8) in `~/.t3/workflows/plan-build-review.ts`. It runs the test commands the user approved itself and asks the user when the builder is blocked: see "Approved test commands".
+- For long multi-stage pipelines (scout -> plan -> verify -> build -> review with durable checkpoints and Opus mid-build consults), use the durable T3 workflow `plan-build-review` (v9) in `~/.t3/workflows/plan-build-review.ts`. It runs the test commands the user approved itself and asks the user when the builder is blocked: see "Approved test commands".
 
 Never start `claude`, `codex`, `agy` or any other agent CLI from the shell. Never make a worktree in the shell for a helper.
 
