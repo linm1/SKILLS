@@ -211,3 +211,22 @@ test("the gate's reviewer is given every file that a settled join changed, and a
   await clean.go();
   assert.doesNotMatch(clean.briefs["review-merged-1"], /Changed after the parts' own reviews/);
 });
+
+test("a file that git joined under its new name is named by that name", async () => {
+  const run = splitRun(TWO, { files: { "old.txt": SHARED } });
+  run.does["part-1/build-start"] = (dir) => {
+    fs.renameSync(path.join(dir, "old.txt"), path.join(dir, "new.txt"));
+    writes(run, dir, ["new.txt"], () => SHARED.replace("1", "top"));
+    return writes(run, dir, ["a.txt"]);
+  };
+  run.does["part-2/build-start"] = (dir) => {
+    writes(run, dir, ["old.txt"], () => SHARED.replace("9", "bottom"));
+    return writes(run, dir, ["b.txt"]);
+  };
+  run.does["build-join-2"] = () => ({ resolutions: ["old.txt", "new.txt"].map((file) => ({ file, resolution: "both changes are in new.txt" })) });
+  const { output } = await run.go();
+  assert.equal(read(output.workingDir, "new.txt"), SHARED.replace("1", "top").replace("9", "bottom"));
+  assert.match(run.briefs["build-join-2"], /new\.txt: git merged it cleanly/);
+  assert.ok(output.joinConflicts.some((c) => c.file === "new.txt"), JSON.stringify(output.joinConflicts));
+  assert.match(run.briefs["review-merged-1"], /new\.txt/);
+});

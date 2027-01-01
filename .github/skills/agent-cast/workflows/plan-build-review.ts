@@ -3975,9 +3975,11 @@ async function planJoin(ourDir: string, ours: string, theirs: string): Promise<J
   );
   const changedByUs = new Set((await namesBetween(ourDir, base, ours)).map((file) => file.toLowerCase()));
   const inConflict = new Set(conflicted.map((file) => file.toLowerCase()));
-  const overlap = (await namesBetween(ourDir, base, theirs)).filter(
-    (file) => changedByUs.has(file.toLowerCase()) && !inConflict.has(file.toLowerCase()),
-  );
+  // Also what git joined under a new name: the merged file is neither side's version.
+  const notYours = new Set(await namesBetween(ourDir, theirs, tree));
+  const joined = (await namesBetween(ourDir, ours, tree)).filter((file) => notYours.has(file));
+  const both = (await namesBetween(ourDir, base, theirs)).filter((file) => changedByUs.has(file.toLowerCase()));
+  const overlap = [...new Set([...both, ...joined])].filter((file) => !inConflict.has(file.toLowerCase()));
   return { ours, theirs, tree, conflicts, overlap, clashes: await caseClashes(ourDir, base, tree) };
 }
 

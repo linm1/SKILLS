@@ -46,14 +46,14 @@ Check that child threads appear under the parent's Subagents tab and no extra `c
 
 ## 4. Guardrails and Durable Workflows
 
-- [ ] **G1**: `plan`, `check`, `review`, `ask`, `options` refuse same-provider fallback without user consent (a role set in `roles.yaml` is consent, with a warning); `work` allows Opus -> Sonnet worktree execution; `scout` allows Haiku + Helium in parallel.
+- [ ] **G1**: `plan`, `check`, `review`, `ask`, `options` refuse same-provider fallback without user consent (a role set in `roles.yaml` is consent, with a warning; the review of a parallel part is measured against that part's worker, and a same-provider one is named to the user); `work` allows Opus -> Sonnet worktree execution; `scout` allows Haiku + Helium in parallel.
 - [ ] **G2**: A child asked to delegate does not delegate (or is cancelled via `task_cancel` / `t3_thread_interrupt` -> `t3_thread_force_stop`).
 - [ ] **G4**: Uncommitted edits needed by `work` prompt the user before launching the worktree.
 - [ ] **G5**: A read child that edits a file trips `ro-fingerprint` and its answer is withheld.
 - [ ] **G6**: Check and review stop at 2 rounds.
 - [ ] **plan-build-review v10**: a new run uses v10 (v8 and v9 stay registered until their open runs end), names no model, and takes every model from `agent-cast resolve` in its first step, plus `environment`, `buildEnvironment`, `factCheckModel` (`sol` default / `astra63` opt-in), subscription pools, and mandatory skills.
 - [ ] **Approved checks**: a new line in `checks.txt` raises one question before any agent starts, and none in the next run. With a passing command a small run ends as `completed` and its result holds the exit code and the commit. With a failing one it never does: it ends as `not_approved`. Without one it ends as `completed_unchecked` and names the lines to add. An approved one that could not run, as with `buildEnvironment`, ends it as `not_approved`.
-- [ ] **Failing check first**: after a hand-in with a failing approved command, the builder gets a `build-check-fix` step with the output before any reviewer starts, at most twice in a run; reviewers never see the output.
+- [ ] **Failing check first**: after a hand-in with a failing approved command, the builder gets a `build-check-fix` step with the output before any reviewer starts, at most twice (per part, and twice more on the merged result, where the parts' own reviews are already done); reviewers never see the output.
 - [ ] **Weakened tests**: a build that skips a test or adds a warning suppression shows it in `weakenedTests` and in every reviewer brief, and an approving review still ends the run as approved.
 - [ ] **Findings by rule**: each finding names a rule and lists the other places of its kind, and the fix brief asks for a failing test for the whole class first.
 - [ ] **Repeated rule**: with 3 rounds, a rule that comes back in round 2 raises a `premise-opus-2` step before `build-fix-2`, and its result is in that fix brief.
@@ -65,7 +65,7 @@ Check that child threads appear under the parent's Subagents tab and no extra `c
 - [ ] **Parallel build**: at depth `medium`, a plan with two independent parts shows two `plan-build-review-part` runs, each with its own worktree, checks and review, and ends with `workersUsed: 2` after both are merged and the gate passed. With `count: 1`, or `workspace: "root"`, one worker builds and `oneWorkerReason` says why.
 - [ ] **Part not approved**: the other part is merged, the run ends `not_approved`, names both worktrees and skips the gate.
 - [ ] **Waits for merge**: a command that needs the other part shows as waiting, not passed, and must pass on the merged result.
-- [ ] **Join conflict**: two parts that change one file: it is resolved in the part's own worktree, `joinConflicts` names it and how, and the collected result never holds conflict markers.
+- [ ] **Join conflict**: two parts that change one file: it is resolved in the part's own worktree, `joinConflicts` names it and how, and git's `<<<<<<<` and `>>>>>>>` lines never reach the collected result; the gate reviewer reads the file in full.
 - [ ] **Failed part**: it is started once more; failing again, the other part is still merged and kept.
 - [ ] **Stray changes**: a file written in the project folder while a worktree build runs is named in `strayChanges`, the run has the tag `stray-changes` and goes on, and the file is left as it is.
 - [ ] **Blocked builder**: a task that cannot be done raises a question with the reason, and no reviewer starts.

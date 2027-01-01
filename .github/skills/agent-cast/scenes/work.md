@@ -49,10 +49,10 @@ Parallel workers:
   1. If a cherry-pick stopped: `git cherry-pick --abort`.
   2. `git -C <worktree> merge --no-commit --no-ff <job-branch>` brings the job branch's state into the part's worktree. The part's own worker resolves it there, looking at both sides, never with `-X ours`, `-X theirs` or `--skip`. It also checks the shared files that git joined by itself.
   3. `git -C <worktree> add <the files the worker changed>`, rerun that part's tests there, and read the result yourself before you merge it: `git -C <worktree> diff --cached <job-branch>`, and the same with `--check` for leftover markers.
-  4. If the resolution changed more than joining the two sides, it is a new change: it gets the part's review again before you go on, if a round is left.
+  4. If the resolution changed more than joining the two sides, it is a new change: it gets the part's review again before you go on. If no round is left, note every file it changed besides joining the two sides: the gate reviewer reviews those in full too.
   5. `git -C <worktree> commit --no-edit`, then in your checkout `git merge --ff-only <that worktree's HEAD commit>`.
-- Name every resolved file to the gate reviewer, who reviews each one in full, not only for how the parts fit. If it cannot be resolved, run `git -C <worktree> merge --abort` and ask the user. Tell the user which files and how.
+- Name every resolved file, and every file noted in step 4, to the gate reviewer, who reviews each one in full, not only for how the parts fit. If it cannot be resolved, run `git -C <worktree> merge --abort` and ask the user. Tell the user which files and how.
 - A part that did not pass stays in its worktree: report it with its open findings. Keep the good parts, and do not call the job done.
-- One gate after the merge: run all tests on the merged result, then one short `review` of `git diff <base-commit>...HEAD` for ONLY how the parts fit together (shared interfaces, every resolved file, missing pieces). A finding goes to the worker of the part it concerns, as a new task on that `workers[i]`, so that its worktree holds the merged result. Final approval covers the merged result.
+- One gate after the merge: run all tests on the merged result, then one short `review` of `git diff <base-commit>...HEAD` for ONLY how the parts fit together (shared interfaces, every file named to it, missing pieces). A finding goes to the worker of the part it concerns, as a new task on that `workers[i]`, so that its worktree holds the merged result. Final approval covers the merged result.
 - Two workers on one subscription use its quota about twice as fast. `worker_2` can use another subscription, and `count: 1` turns splitting off.
 -->
