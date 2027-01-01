@@ -35,7 +35,7 @@ export function splitRun(parts, { workers = 2, files = {} } = {}) {
   run.folders = new Map(); // thread -> its worktree
   run.agents.build = async (step, options) => {
     const { child, payload } = here();
-    const thread = options.thread ?? `thread-${child ? `${child}:` : ""}${step}`;
+    const thread = options.thread?.threadId ?? `thread-${child ? `${child}:` : ""}${step}`;
     if (!run.folders.has(thread)) {
       const workspace = options.workspace;
       if (workspace?.type === "root") return built();

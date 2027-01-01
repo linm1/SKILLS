@@ -21,22 +21,45 @@ const workflowFile = path.resolve(process.env.WORKFLOW ?? path.join(testDir, "..
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acast-pbr-")));
 after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
 
-const schema = (check, extra = {}) => ({ check, ...extra });
+/**
+ * `decode` does what T3's does at the seams that these tests cross: it drops undeclared fields, or throws what does not
+ * fit first and where, in T3's words. Only for the kinds of schema below, and a missing key reads as a wrong type.
+ */
+const schema = (expected, is, inside = (v) => v) => ({
+  expected,
+  is,
+  inside,
+  decode: (v, at = "") => {
+    if (is(v)) return inside(v, at);
+    throw new Error(`Expected ${expected}${at && `\n  at ${at}`}`);
+  },
+});
+const or = (empty) => (of) => schema(`${of.expected} | ${empty}`, (v) => v === empty || of.is(v), (v, at) => (v === empty ? v : of.inside(v, at)));
 const Schema = {
-  String: schema((v) => typeof v === "string"),
-  Number: schema((v) => typeof v === "number"),
-  Boolean: schema((v) => typeof v === "boolean"),
-  Literals: (all) => schema((v) => all.includes(v)),
-  NullOr: (of) => schema((v) => v === null || of.check(v)),
-  optional: (of) => schema((v) => v === undefined || of.check(v)),
-  Array: (of) => schema((v) => Array.isArray(v) && v.every(of.check)),
-  Struct: (fields) =>
-    schema((v) => v !== null && typeof v === "object" && Object.entries(fields).every(([k, f]) => f.check(v[k])), { fields }),
+  String: schema("string", (v) => typeof v === "string"),
+  Number: schema("number", (v) => typeof v === "number"),
+  Boolean: schema("boolean", (v) => typeof v === "boolean"),
+  Literals: (all) => schema(all.map((each) => JSON.stringify(each)).join(" | "), (v) => all.includes(v)),
+  NullOr: or(null),
+  optional: or(undefined),
+  Array: (of) => schema("array", Array.isArray, (v, at) => v.map((each, i) => of.decode(each, `${at}[${i}]`))),
+  Struct: (fields) => ({
+    fields,
+    ...schema("object", (v) => v !== null && typeof v === "object" && !Array.isArray(v), (v, at) =>
+      Object.fromEntries(
+        Object.entries(fields)
+          .map(([k, of]) => [k, of.decode(v[k], `${at}[${JSON.stringify(k)}]`)])
+          .filter(([k]) => k in v),
+      ),
+    ),
+  }),
 };
 
 class Stopped extends Error {}
 /** A script throws this to make its agent fail, as `agent.try` reports it. It ran, so it has a thread. */
 export class Failed extends Error {}
+/** The same, for an agent that T3 could not start: it never ran, so it has no thread. */
+export class NotStarted extends Failed {}
 
 /** An effect here is a function that returns a promise, and can be used with `yield*`. */
 const effect = (run) => ({
@@ -90,10 +113,15 @@ const named = (name) => {
   world.names.push(name);
   world.onStep?.(name); // for what happens between two steps
 };
-const checked = (returns, value, name) => {
-  assert.ok(returns.check(value), `${name} does not fit its schema: ${JSON.stringify(value)}`);
-  for (const [key, v] of Object.entries(value ?? {})) assert.notEqual(v, undefined, `${name} stores ${key} as undefined, which JSON cannot hold`);
-  return JSON.parse(JSON.stringify(value));
+const checked = (returns, value, name, misfit = `${name} does not fit its schema`) => {
+  let decoded;
+  try {
+    decoded = returns.decode(value);
+  } catch (error) {
+    throw new Error(`${misfit}: ${error.message}`);
+  }
+  for (const [key, v] of Object.entries(decoded ?? {})) assert.notEqual(v, undefined, `${name} stores ${key} as undefined, which JSON cannot hold`);
+  return JSON.parse(JSON.stringify(decoded));
 };
 /**
  * Stores the result of a named call; on the replay, gives it back without doing the work again.
@@ -127,18 +155,24 @@ const NEW_THREAD_OPTIONS = ["project", "model", "workspace", "runtimeMode", "int
 const script = async (name, options, entry) => {
   const refused = NEW_THREAD_OPTIONS.filter((key) => options.thread !== undefined && key in options);
   assert.deepEqual(refused, [], `${name} continues a thread, which T3 refuses with new-thread options`);
+  // T3 reads `thread.threadId`, so a plain id or null continues nothing there.
+  if (options.thread !== undefined) assert.equal(typeof options.thread?.threadId, "string", `${name} continues no thread of T3`);
   here().briefs[name] = options.brief;
   here().options[name] = options;
   const kind = Object.keys(here().agents)
     .filter((k) => name.startsWith(k))
     .sort((a, b) => b.length - a.length)[0];
   assert.ok(kind, `no script for agent ${name}`);
-  const thread = (entry.threadId = options.thread ?? threadOf(name));
+  const thread = options.thread ?? threadOf(name, options);
+  entry.threadId = thread.threadId;
   const value = withNewFields(options.returns, await here().agents[kind](name, options));
   return { outcome: "done", value: checked(options.returns, value, name), thread };
 };
-/** Each run has its own threads. */
-const threadOf = (name) => (here().child ? `thread-${here().child}:${name}` : `thread-${name}`);
+/** Each run has its own threads. Like T3's, one on this machine has no `environment`. */
+const threadOf = (name, { environment }) => ({
+  threadId: here().child ? `thread-${here().child}:${name}` : `thread-${name}`,
+  ...(environment === undefined ? {} : { environment }),
+});
 const runAgent = (name, options) => effect(() => journaled(name, (entry) => script(name, options, entry), "agent"));
 const tryAgent = (name, options) =>
   effect(() =>
@@ -146,8 +180,11 @@ const tryAgent = (name, options) =>
       name,
       (entry) =>
         script(name, options, entry).catch((error) => {
-          if (error instanceof Failed) return { outcome: "failed", reason: error.message, thread: options.thread ?? threadOf(name) };
-          throw error;
+          if (!(error instanceof Failed)) throw error;
+          const failed = { outcome: "failed", reason: error.message };
+          if (!(error instanceof NotStarted)) return { ...failed, thread: options.thread ?? threadOf(name, options) };
+          entry.threadId = null;
+          return failed;
         }),
       "agent",
     ),
@@ -394,13 +431,16 @@ export class Run {
 
   /**
    * One child run, with its own step names, journal and questions (`partAnswers[name]`), and the same agents.
-   * `partEnds[name]` gives its outcome without running it.
+   * `partEnds[name]` ends it without a result, and without running it.
    */
   async runChild(name, definition, payload) {
-    if (this.partEnds?.[name]) return this.partEnds[name];
+    const input = checked(definition.options.payload, payload, `the payload of ${name}`, `The payload does not fit workflow ${definition.name}`);
+    const end = this.partEnds?.[name];
+    assert.notEqual(end?.outcome, "completed", `${name}: a result comes from the part's own body, which is checked`);
+    if (end) return end;
     const child = Object.assign(Object.create(this), {
       child: name,
-      payload: checked(definition.options.payload, payload, `the payload of ${name}`),
+      payload: input,
       journal: new Map(),
       steps: [],
       workflow: definition.name,

@@ -74,7 +74,7 @@ test("conflicts are settled by the part's builder in its own worktree; the resul
   const { output } = await run.go();
   assert.match(marked, /^<<<<<<< [0-9a-f]{40}\n/m);
   assert.equal(parent, SHARED.replace("1", "ONE"));
-  assert.equal(run.options["build-join-2"].thread, "thread-part-2:build-start");
+  assert.deepEqual(run.options["build-join-2"].thread, { threadId: "thread-part-2:build-start" });
   const brief = run.briefs["build-join-2"];
   assert.match(brief, /shared\.txt: has conflict markers/);
   assert.match(brief, /md\.txt: no conflict markers/);

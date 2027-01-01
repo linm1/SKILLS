@@ -2,7 +2,7 @@
 // Version 10: the merged result is reviewed once; a part that fails or is not approved stays out.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { approve, built, Failed, here, Run } from "./harness.mjs";
+import { approve, built, Failed, here, NotStarted, Run } from "./harness.mjs";
 import { exists, finding, folderOf, part, reject, splitRun, TWO, writes } from "./split.mjs";
 
 const inProject = (run) => () => {
@@ -37,8 +37,8 @@ test("a finding of the fit review goes to the named part's builder and ends in t
   run.does["build-fix-merged-1"] = (dir) => writes(run, dir, ["glue.txt"]);
   const { output } = await run.go();
   assert.equal(output.status, "completed_unchecked");
-  assert.equal(run.options["build-fix-merged-1"].thread, "thread-part-1:build-start");
-  assert.equal(run.options["review-merged-2"].thread, "thread-review-merged-1");
+  assert.deepEqual(run.options["build-fix-merged-1"].thread, { threadId: "thread-part-1:build-start" });
+  assert.deepEqual(run.options["review-merged-2"].thread, { threadId: "thread-review-merged-1" });
   assert.equal(output.workingDir, folderOf(run, 1));
   assert.ok(exists(output.workingDir, "glue.txt"));
   assert.deepEqual(output.openFindings, []);
@@ -49,7 +49,7 @@ test("a fit finding that stays ends the run not approved; an unknown part id mea
   run.agents["review-merged"] = () => ({ verdict: "changes_requested", summary: "no", findings: [{ ...finding(), part: "zzz" }] });
   const { output } = await run.go();
   assert.equal(output.status, "not_approved");
-  assert.equal(run.options["build-fix-merged-1"].thread, "thread-part-2:build-start");
+  assert.deepEqual(run.options["build-fix-merged-1"].thread, { threadId: "thread-part-2:build-start" });
   assert.deepEqual(run.ran("review-merged"), ["review-merged-1", "review-merged-2"]);
   assert.equal(output.openFindings.length, 1);
 });
@@ -74,16 +74,22 @@ for (const [what, does, why] of [
 
 test("a part that fails twice stays failed; the other is merged and kept", async () => {
   const run = splitRun(TWO);
-  const gone = () => {
+  const build = run.agents.build;
+  run.agents.build = (step, options) => {
+    if (here().child === "part-2") throw new NotStarted("no such model");
+    return build(step, options);
+  };
+  run.does["part-2-again/build-start"] = () => {
     throw new Failed("gone");
   };
-  run.does["part-2/build-start"] = gone;
-  run.does["part-2-again/build-start"] = gone;
   const { output, ended } = await run.go();
   assert.equal(ended, "completed");
   assert.equal(output.status, "not_approved");
   assert.deepEqual(output.parts.map((p) => p.status), ["merged", "failed"]);
   assert.deepEqual(run.ran("part-2").toSorted(), ["part-2", "part-2-again", "part-2-again/start", "part-2/start"]);
+  const starts = ["part-2", "part-2-again"].map((name) => run.children[name].journal.get("build-start"));
+  assert.deepEqual(starts.map((start) => start.thread), [undefined, { threadId: "thread-part-2-again:build-start" }]);
+  assert.deepEqual(["part-2", "part-2-again"].map((name) => run.children[name].outcome.value.thread), [null, null]);
   assert.ok(exists(output.workingDir, "a.txt"));
 });
 

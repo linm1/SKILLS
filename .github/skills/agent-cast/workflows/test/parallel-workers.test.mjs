@@ -57,7 +57,7 @@ test("a question and a blocker stay in their part; stop ends only that part", as
   assert.equal(ended, "completed");
   assert.deepEqual(run.children["part-1"].asked.map((q) => q.name), ["build-blocked-1"]);
   assert.deepEqual(run.children["part-2"].ran("consult-opus"), ["consult-opus-1"]);
-  assert.equal(run.children["part-2"].options["consult-opus-1"].thread, run.options["build-join-2"]?.thread ?? run.children["part-2"].payload.opusThread);
+  assert.deepEqual(run.children["part-2"].options["consult-opus-1"].thread, { threadId: "thread-plan-draft-opus" });
   assert.deepEqual(output.parts.map((p) => p.status), ["not_approved", "merged"]);
   assert.match(output.parts[0].reason, /stop[^]*no password/);
   assert.equal(output.consultsUsed, 1);
