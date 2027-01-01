@@ -124,14 +124,23 @@ fn a_refused_start_uses_the_skill() {
 }
 
 #[test]
-fn a_failed_start_with_an_open_run_nobody_looked_at_does_not_fall_back() {
+fn a_failed_start_with_a_run_nobody_looked_at_does_not_fall_back() {
     let sandbox = t3(&fixture("crash-in-part"));
     let args = ["--access", FULL, "--start-error", "no reply"];
-    unreadable_with(&sandbox, &args, "run (a task)");
+    unreadable_with(&sandbox, &args, "run (waiting: a task)");
     let (action, _) = decided(&sandbox, &[&args[..], &["--others", "run"]].concat());
     assert_eq!(action, "use_skill");
-    // A run that ended is no second build.
-    assert_eq!(decided(&t3(&fixture("blocked")), &args).0, "use_skill");
+    // The run can have ended before anyone looked: its result is not built again either.
+    let ended = t3(&fixture("blocked"));
+    unreadable_with(&ended, &args, "run (stopped: a task)");
+    let (action, _) = decided(&ended, &[&args[..], &["--others", "run"]].concat());
+    assert_eq!(action, "use_skill");
+    // Only the newest of the ended ones: the older are from before the start.
+    let mut older = fixture("blocked");
+    older.push(older[0].clone());
+    older[0]["run"]["runId"] = json!("old");
+    let (action, _) = decided(&t3(&older), &[&args[..], &["--others", "run"]].concat());
+    assert_eq!(action, "use_skill");
 }
 
 #[test]

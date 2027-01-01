@@ -30,7 +30,7 @@ pub struct Args<'a> {
     pub access: &'a str,
     pub run: Option<&'a str>,
     pub start_error: Option<&'a str>,
-    /// Open runs, with commas, that the lead has looked at and that are other jobs.
+    /// Runs, with commas, that the lead has looked at and that are other jobs.
     pub others: Option<&'a str>,
     /// The `question` values, with commas, that the user has been told about.
     pub asked: Option<&'a str>,
@@ -86,8 +86,8 @@ fn without_a_run(args: &Args) -> Result<Decision, String> {
     let Some(error) = args.start_error else {
         return Ok(decision("start", "no run yet: start the workflow"));
     };
-    // The start may have worked and only its reply was lost: without a list nobody can tell, and an open run
-    // that the lead has not looked at may be this job.
+    // The start may have worked and only its reply was lost: without a list nobody can tell, and an open run or
+    // the newest one, which may have ended already, can be this job until the lead has looked at it.
     let limit = PAGE.to_string();
     let listed = match t3(&["list", "--json", "--limit", &limit]) {
         Err(e) if e == MISSING => json!([]),
@@ -96,19 +96,21 @@ fn without_a_run(args: &Args) -> Result<Decision, String> {
     };
     let others: Vec<&str> = args.others.unwrap_or_default().split(',').collect();
     let mut unknown = Vec::new();
+    let mut newest = true;
     for row in listed.as_array().ok_or("T3 gave no list of runs")? {
-        let id = string(row, "runId")?;
-        let open = !ENDED.contains(&string(row, "status")?);
-        if open && string(row, "workflow")? == WORKFLOW && !others.contains(&id) {
-            unknown.push(format!(
-                "{id} ({})",
-                row["title"].as_str().unwrap_or("no title")
-            ));
+        if string(row, "workflow")? != WORKFLOW {
+            continue;
         }
+        let (id, status) = (string(row, "runId")?, string(row, "status")?);
+        if (newest || !ENDED.contains(&status)) && !others.contains(&id) {
+            let title = row["title"].as_str().unwrap_or("no title");
+            unknown.push(format!("{id} ({status}: {title})"));
+        }
+        newest = false;
     }
     if !unknown.is_empty() {
         return Err(format!(
-            "the start failed ({error}), but these runs are open: {}. Follow the one that is this job with --run, or name them all with --others when none is",
+            "the start failed ({error}), but one of these runs may be this job: {}. Follow the one that is this job with --run, or name them all with --others when none is",
             unknown.join(", ")
         ));
     }
