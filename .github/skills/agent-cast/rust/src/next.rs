@@ -241,9 +241,11 @@ fn parse(shown: &Value, id: &str) -> Result<(String, Run), String> {
     if string(run, "runId")? != id {
         return Err("T3 showed another run".into());
     }
-    let tags = field(run, "tags")?
-        .as_array()
-        .ok_or("T3 gave no list of tags")?;
+    // T3 leaves the field out when a run has no tags.
+    let tags: &[Value] = match run.get("tags") {
+        None => &[],
+        Some(tags) => tags.as_array().ok_or("T3 gave no list of tags")?,
+    };
     let steps = field(shown, "steps")?
         .as_array()
         .ok_or("T3 gave no list of steps")?

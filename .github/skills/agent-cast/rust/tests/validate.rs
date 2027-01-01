@@ -286,9 +286,9 @@ fn workflow_faults() {
             "missing registered version 8",
         ),
         (
-            "export default definePlanBuildReviewV9(10, ",
-            "definePlanBuildReviewV9(11, [\"sol\"]);\nexport default definePlanBuildReviewV9(10, ",
-            "default export must be version 11",
+            "export default definePlanBuildReviewV9(11, ",
+            "definePlanBuildReviewV9(12, [\"sol\"]);\nexport default definePlanBuildReviewV9(11, ",
+            "default export must be version 12",
         ),
         (
             "const MAX_ATTACHED_SKILLS_V5 = 4;",
@@ -447,8 +447,8 @@ fn a_newer_workflow_version_needs_no_new_exe() {
     edit(
         &sandbox,
         "home/.t3/workflows/plan-build-review.ts",
-        "export default definePlanBuildReviewV9(10, [\"sol\", \"neon\"], true);",
-        "definePlanBuildReviewV9(10, [\"sol\", \"neon\"], true);\nexport default definePlanBuildReviewV9(11, [\"sol\", \"neon\"], true);",
+        "export default definePlanBuildReviewV9(11, [\"sol\", \"neon\"], true, true);",
+        "definePlanBuildReviewV9(11, [\"sol\", \"neon\"], true, true);\nexport default definePlanBuildReviewV9(12, [\"sol\", \"neon\"], true, true);",
     );
     let (code, r) = validate(&sandbox, &[]);
     assert_eq!(code, 0, "{r}");
@@ -542,8 +542,8 @@ fn ordinary_text_and_code_after_a_comment_are_no_faults() {
     edit(
         &sandbox,
         main,
-        "export default definePlanBuildReviewV9(10, [",
-        "/* old\n*/ export default definePlanBuildReviewV9(10, [",
+        "export default definePlanBuildReviewV9(11, [",
+        "/* old\n*/ export default definePlanBuildReviewV9(11, [",
     );
     let (code, r) = validate(&sandbox, &[]);
     assert_eq!(code, 0, "{r}");

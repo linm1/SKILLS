@@ -352,6 +352,28 @@ fn an_unknown_state_or_another_workflow_is_an_error() {
     unreadable(&t3(&missing), "resumesAt");
 }
 
+#[test]
+fn a_run_without_tags_is_read_and_other_missing_fields_are_errors() {
+    // T3 leaves `tags` out while a run has none; the fixtures always have it.
+    let records = fixture("crash-in-part");
+    let mut without = records.clone();
+    for record in &mut without {
+        record["run"].as_object_mut().unwrap().remove("tags");
+    }
+    assert_eq!(about(&without, FULL), about(&records, FULL));
+    for wrong in [Value::Null, json!("technical-stop"), json!({})] {
+        unreadable(
+            &t3(&set(records.clone(), 0, "tags", wrong)),
+            "no list of tags",
+        );
+    }
+    for key in ["status", "detail", "retired"] {
+        let mut missing = records.clone();
+        missing[0]["run"].as_object_mut().unwrap().remove(key);
+        unreadable(&t3(&missing), key);
+    }
+}
+
 // ── Continuing from the work ──
 
 #[test]

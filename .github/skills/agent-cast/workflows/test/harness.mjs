@@ -34,7 +34,8 @@ const schema = (expected, is, inside = (v) => v) => ({
     throw new Error(`Expected ${expected}${at && `\n  at ${at}`}`);
   },
 });
-const or = (empty) => (of) => schema(`${of.expected} | ${empty}`, (v) => v === empty || of.is(v), (v, at) => (v === empty ? v : of.inside(v, at)));
+// `of` is kept so that a schema in JSON says all that it holds.
+const or = (empty) => (of) => ({ of, ...schema(`${of.expected} | ${empty}`, (v) => v === empty || of.is(v), (v, at) => (v === empty ? v : of.inside(v, at))) });
 const Schema = {
   String: schema("string", (v) => typeof v === "string"),
   Number: schema("number", (v) => typeof v === "number"),
@@ -42,7 +43,7 @@ const Schema = {
   Literals: (all) => schema(all.map((each) => JSON.stringify(each)).join(" | "), (v) => all.includes(v)),
   NullOr: or(null),
   optional: or(undefined),
-  Array: (of) => schema("array", Array.isArray, (v, at) => v.map((each, i) => of.decode(each, `${at}[${i}]`))),
+  Array: (of) => ({ of, ...schema("array", Array.isArray, (v, at) => v.map((each, i) => of.decode(each, `${at}[${i}]`))) }),
   Struct: (fields) => ({
     fields,
     ...schema("object", (v) => v !== null && typeof v === "object" && !Array.isArray(v), (v, at) =>
@@ -123,6 +124,10 @@ const checked = (returns, value, name, misfit = `${name} does not fit its schema
   for (const [key, v] of Object.entries(decoded ?? {})) assert.notEqual(v, undefined, `${name} stores ${key} as undefined, which JSON cannot hold`);
   return JSON.parse(JSON.stringify(decoded));
 };
+/** What a call hands to T3, on the first run and on the replay, which must be the same. */
+const given = (name, input) => {
+  here().inputs[name] = JSON.parse(JSON.stringify(input));
+};
 /**
  * Stores the result of a named call; on the replay, gives it back without doing the work again.
  * `world.steps` is what `t3 workflow show` would list, for next-records.test.mjs.
@@ -173,9 +178,10 @@ const threadOf = (name, { environment }) => ({
   threadId: here().child ? `thread-${here().child}:${name}` : `thread-${name}`,
   ...(environment === undefined ? {} : { environment }),
 });
-const runAgent = (name, options) => effect(() => journaled(name, (entry) => script(name, options, entry), "agent"));
+const runAgent = (name, options) => effect(() => (given(name, options), journaled(name, (entry) => script(name, options, entry), "agent")));
 const tryAgent = (name, options) =>
-  effect(() =>
+  effect(() => (
+    given(name, options),
     journaled(
       name,
       (entry) =>
@@ -187,8 +193,8 @@ const tryAgent = (name, options) =>
           return failed;
         }),
       "agent",
-    ),
-  );
+    )
+  ));
 const definitions = new Map();
 globalThis.Schema = Schema;
 globalThis.Effect = Effect;
@@ -200,14 +206,15 @@ globalThis.T3 = {
     return definition;
   },
   step: (name, { returns }, work) =>
-    effect(() =>
+    effect(() => (
+      given(name, returns),
       journaled(name, async () => {
         const value = await work.run();
         // A step can run again after a crash: `run.twice` names the steps that a test runs twice.
         if (here().twice?.test(name)) assert.deepEqual(await work.run(), value, `${name} gave something else the second time`);
         return checked(returns, value, name);
-      }),
-    ),
+      })
+    )),
   agent: Object.assign(runAgent, { try: tryAgent }),
   ask: (name, options) =>
     effect(() => {
@@ -234,7 +241,7 @@ globalThis.T3 = {
     }),
   },
   title: (text) => effect(async () => void here().titles.push(text)),
-  tags: (tags) => effect(async () => void (here().tags = tags)),
+  tags: (tags) => effect(async () => void here().tagged.push((here().tags = tags))),
   runs: () => effect(async () => []),
   within: (_pool, _options, work) => work,
   invoke: (name, definition, payload) =>
@@ -242,6 +249,7 @@ globalThis.T3 = {
       const parent = here();
       assert.equal(parent.child, undefined, "a child run starts no run");
       named(`${name}/start`);
+      given(name, payload);
       return journaled(name, () => parent.runChild(name, definition, payload), "invoke");
     }),
 };
@@ -319,9 +327,9 @@ const inVersions = (versions) => (name, ...rest) => {
     });
   }
 };
-export const shared = inVersions([8, 9, 10]);
-/** A test of what a new run does, and what an open version 9 run does. */
-export const current = inVersions([9, 10]);
+export const shared = inVersions([8, 9, 10, 11]);
+/** A test of what a new run does, and what open runs of versions 9 and 10 do. */
+export const current = inVersions([9, 10, 11]);
 
 let count = 0;
 /** A home folder, a project with one commit, and a run of the workflow in it. */
@@ -424,8 +432,9 @@ export class Run {
       names: this.names.filter((name) => !overlapping(name)),
       overlapping: this.names.filter(overlapping).sort(),
       asked: this.asked,
-      tags: this.tags,
+      tagged: this.tagged,
       titles: this.titles,
+      inputs: this.inputs,
     };
   }
 
@@ -452,7 +461,7 @@ export class Run {
     });
     this.children[name] = child;
     const go = async () => {
-      Object.assign(child, { names: [], asked: [], tags: [], titles: [] });
+      Object.assign(child, { names: [], asked: [], tags: [], tagged: [], titles: [], inputs: {} });
       try {
         const value = await definition.body(child.payload, { id: `run/${name}` }).run();
         return { outcome: "completed", value: checked(definition.options.returns, value, `the result of ${name}`) };
@@ -473,7 +482,7 @@ export class Run {
   }
 
   async execute() {
-    Object.assign(this, { names: [], asked: [], tags: [], titles: [] });
+    Object.assign(this, { names: [], asked: [], tags: [], tagged: [], titles: [], inputs: {} });
     const versions = [...definitions.keys()];
     const definition = definitions.get(this.version ?? Math.max(...versions));
     assert.ok(definition, `no version ${this.version} among ${versions}`);
