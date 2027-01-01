@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-WAITS-FOR-MERGE.
 // Version 10: commands that fail or wait for the merge, in a part and in the merged result.
 import assert from "node:assert/strict";
 import { test } from "node:test";

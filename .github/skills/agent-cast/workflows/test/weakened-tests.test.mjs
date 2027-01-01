@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-WEAKENED.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";

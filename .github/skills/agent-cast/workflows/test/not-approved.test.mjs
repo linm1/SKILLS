@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-ROUNDS, BR-NOT-APPROVED.
 import assert from "node:assert/strict";
 import { Run, current as test } from "./harness.mjs";
 

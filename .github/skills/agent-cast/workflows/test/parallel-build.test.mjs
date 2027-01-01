@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-WORKTREE, BR-BRIEF, BR-ADVERSARIAL.
 // Version 10: parts are built and reviewed at the same time, each on its own.
 import assert from "node:assert/strict";
 import { test } from "node:test";

@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-STRAY.
 // Version 10: a file that changes where the one builder, its advisers or its reviewers were not meant to change it
 // is named, left alone, and never passes as the builder's result.
 import assert from "node:assert/strict";

@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-WORKERS, BR-OTHER-PROVIDER.
 // Version 10: which worker builds which part, who reviews it, and from which commit it starts.
 import assert from "node:assert/strict";
 import path from "node:path";

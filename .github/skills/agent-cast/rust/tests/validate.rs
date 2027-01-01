@@ -10,7 +10,6 @@ fn clean() -> Sandbox {
     let sandbox = Sandbox::new();
     sandbox.standard_caches();
     let casting = sandbox.casting();
-    sandbox.write("agent-cast/SKILL.md", "---\nname: agent-cast\n---\n");
     sandbox.write("agent-cast/scripts/ro-fingerprint.sh", "#!/bin/sh\n");
     sandbox.write("agent-cast/rust/target/model.json", "claude-opus-9-9");
     sandbox.write("agent-cast/rust/tests/fixture.json", "claude-opus-9-9");
@@ -38,7 +37,11 @@ fn clean() -> Sandbox {
             words(&scene["skillsCore"], ", "),
             words(&scene["skillsConditional"], ", "),
         );
-        sandbox.write(&format!("agent-cast/scenes/{name}.md"), &front);
+        // The lead's notes below work.md's front matter hold the shared numbers and rule ids.
+        let real = fs::read_to_string(bundle().join("scenes").join(format!("{name}.md"))).unwrap();
+        let notes = real.splitn(3, "---").nth(2).unwrap();
+        let file = format!("{front}{}", if name == "work" { notes } else { "" });
+        sandbox.write(&format!("agent-cast/scenes/{name}.md"), &file);
         for key in ["skillsCore", "skillsConditional"] {
             skills.extend(
                 scene[key]
@@ -64,6 +67,18 @@ fn clean() -> Sandbox {
             &sandbox.path(&format!("home/{dir}/agent-cast")),
             &sandbox.path("home/.agents/skills/agent-cast"),
         );
+    }
+    let mut shipped = vec![
+        "SKILL.md".to_string(),
+        "references/build-rules.md".to_string(),
+    ];
+    for entry in fs::read_dir(bundle().join("workflows/test")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        shipped.push(format!("workflows/test/{name}"));
+    }
+    for file in shipped {
+        let content = fs::read_to_string(bundle().join(&file)).unwrap();
+        sandbox.write(&format!("agent-cast/{file}"), &content);
     }
     for name in [
         "plan-build-review.ts",
@@ -532,4 +547,155 @@ fn ordinary_text_and_code_after_a_comment_are_no_faults() {
     );
     let (code, r) = validate(&sandbox, &[]);
     assert_eq!(code, 0, "{r}");
+}
+
+// ── The numbers and rules that the skill shares with the workflow ──
+
+/// Each shared number: its key, its value, and the constant that holds it in the workflow.
+const NUMBERS: [(&str, u64, &str); 14] = [
+    ("maxWorkers", 3, "const MAX_WORKERS = 3"),
+    ("smallMaxFiles", 4, "const SMALL_MAX_FILES = 4"),
+    ("checkRetries", 2, "const MAX_CHECK_RETRIES = 2"),
+    (
+        "mergedReviewRounds",
+        2,
+        "const MAX_MERGED_REVIEW_ROUNDS = 2",
+    ),
+    ("partStarts", 2, "const MAX_PART_STARTS = 2"),
+    ("small.planRounds", 0, "small: { planRounds: 0"),
+    (
+        "small.reviewRounds",
+        2,
+        "small: { planRounds: 0, reviewRounds: 2",
+    ),
+    (
+        "small.reviewerCount",
+        1,
+        "small: { planRounds: 0, reviewRounds: 2, reviewerCount: 1",
+    ),
+    ("medium.planRounds", 2, "medium: { planRounds: 2"),
+    (
+        "medium.reviewRounds",
+        3,
+        "medium: { planRounds: 2, reviewRounds: 3",
+    ),
+    (
+        "medium.reviewerCount",
+        1,
+        "medium: { planRounds: 2, reviewRounds: 3, reviewerCount: 1",
+    ),
+    ("large.planRounds", 2, "large: { planRounds: 2"),
+    (
+        "large.reviewRounds",
+        3,
+        "large: { planRounds: 2, reviewRounds: 3",
+    ),
+    (
+        "large.reviewerCount",
+        2,
+        "large: { planRounds: 2, reviewRounds: 3, reviewerCount: 2",
+    ),
+];
+const MAIN: &str = "home/.t3/workflows/plan-build-review.ts";
+
+#[test]
+fn a_shared_number_that_differs_in_one_place_is_caught() {
+    let sandbox = clean();
+    let read = |rel: &str| fs::read_to_string(sandbox.path(rel)).unwrap();
+    let (casting, workflow) = (sandbox.casting(), read(MAIN));
+    for (key, value, constant) in NUMBERS {
+        let other = value + 1;
+
+        let mut changed = casting.clone();
+        let at = match key.split_once('.') {
+            Some((depth, field)) => &mut changed["build"]["depths"][depth][field],
+            None => &mut changed["build"][key],
+        };
+        assert_eq!(*at, json!(value), "{key}");
+        *at = json!(other);
+        sandbox.set_casting(&changed);
+        caught(&sandbox, &format!("\"{key}\""));
+        sandbox.set_casting(&casting);
+
+        let head = constant.strip_suffix(&value.to_string()).unwrap();
+        edit(&sandbox, MAIN, constant, &format!("{head}{other}"));
+        caught(&sandbox, &format!("\"{key}\""));
+        sandbox.write(MAIN, &workflow);
+
+        let (stated, wrong) = (format!("`{key}`: {value}"), format!("`{key}`: {other}"));
+        for file in ["agent-cast/scenes/work.md", "agent-cast/SKILL.md"] {
+            let before = read(file);
+            if file.ends_with("SKILL.md") && !before.contains(&stated) {
+                sandbox.write(file, &format!("{before}\n{wrong}\n"));
+            } else {
+                edit(&sandbox, file, &stated, &wrong);
+            }
+            caught(&sandbox, &format!("\"{key}\""));
+            sandbox.write(file, &before);
+        }
+    }
+    assert_eq!(validate(&sandbox, &[]).0, 0, "every fault was taken out");
+}
+
+#[test]
+fn a_shared_number_that_is_missing_is_caught() {
+    let sandbox = clean();
+    edit(&sandbox, MAIN, "const SMALL_MAX_FILES", "const SMALL_FILES");
+    caught(&sandbox, "SMALL_MAX_FILES");
+    let sandbox = clean();
+    edit(
+        &sandbox,
+        MAIN,
+        "medium: { planRounds: 2, reviewRounds: 3, ",
+        "medium: { planRounds: 2, ",
+    );
+    caught(&sandbox, "\"medium.reviewRounds\"");
+    let sandbox = clean();
+    let work = "agent-cast/scenes/work.md";
+    edit(&sandbox, work, "`partStarts`: 2", "two starts");
+    caught(&sandbox, "work.md does not state \"partStarts\"");
+    let sandbox = clean();
+    let mut casting = sandbox.casting();
+    casting.as_object_mut().unwrap().remove("build");
+    sandbox.set_casting(&casting);
+    caught(&sandbox, "casting.json build is missing \"maxWorkers\"");
+}
+
+/// The program's own limit on workers counts too: everything else agreeing is not enough.
+#[test]
+fn more_workers_than_the_program_allows_is_caught() {
+    let sandbox = clean();
+    let mut casting = sandbox.casting();
+    casting["build"]["maxWorkers"] = json!(4);
+    sandbox.set_casting(&casting);
+    caught(&sandbox, "the program allows 3");
+}
+
+#[test]
+fn a_rule_without_its_text_or_its_test_is_caught() {
+    let table = "agent-cast/references/build-rules.md";
+    let work = "agent-cast/scenes/work.md";
+    let sandbox = clean();
+    let text = fs::read_to_string(sandbox.path(work)).unwrap();
+    sandbox.write(work, &text.replace("BR-BLOCKED", "blocked"));
+    caught(&sandbox, "work.md does not name rule BR-BLOCKED");
+
+    let sandbox = clean();
+    for entry in fs::read_dir(sandbox.path("agent-cast/workflows/test")).unwrap() {
+        let path = entry.unwrap().path();
+        let content = fs::read_to_string(&path).unwrap();
+        fs::write(&path, content.replace("BR-STRAY", "stray")).unwrap();
+    }
+    caught(&sandbox, "no workflow test names rule BR-STRAY");
+
+    // A row taken out of the table leaves its id behind.
+    let sandbox = clean();
+    edit(&sandbox, table, "| BR-GATE |", "| gate |");
+    caught(&sandbox, "BR-GATE, which build-rules.md does not list");
+
+    let sandbox = clean();
+    sandbox.write(table, "no table");
+    caught(&sandbox, "build-rules.md lists no rule");
+    fs::remove_file(sandbox.path(table)).unwrap();
+    caught(&sandbox, "build-rules.md lists no rule");
 }

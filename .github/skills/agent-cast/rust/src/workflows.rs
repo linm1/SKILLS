@@ -77,6 +77,24 @@ fn leading_number(text: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+/// The number in `const NAME = <number>`.
+pub fn constant(source: &str, name: &str) -> Option<u64> {
+    let start = format!("const {name} =");
+    let code = code(source);
+    let rest = code
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix(&start));
+    rest.and_then(leading_number)
+}
+
+/// Every number written as `` `key`: <number> `` in a text for agents.
+pub fn stated(text: &str, key: &str) -> Vec<u64> {
+    let mark = format!("`{key}`:");
+    text.match_indices(&mark)
+        .filter_map(|(at, _)| leading_number(&text[at + mark.len()..]))
+        .collect()
+}
+
 /// Versions registered for a workflow, and the version of the default export.
 pub fn versions(source: &str, name: &str) -> (Vec<u64>, Option<u64>) {
     let code = code(source);

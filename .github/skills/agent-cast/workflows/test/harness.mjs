@@ -95,11 +95,24 @@ const checked = (returns, value, name) => {
   for (const [key, v] of Object.entries(value ?? {})) assert.notEqual(v, undefined, `${name} stores ${key} as undefined, which JSON cannot hold`);
   return JSON.parse(JSON.stringify(value));
 };
-/** Stores the result of a named call; on the replay, gives it back without doing the work again. */
-const journaled = async (name, work) => {
+/**
+ * Stores the result of a named call; on the replay, gives it back without doing the work again.
+ * `world.steps` is what `t3 workflow show` would list, for next-records.test.mjs.
+ */
+const journaled = async (name, work, kind = "step") => {
   const world = here();
   named(name);
-  if (!world.replaying) world.journal.set(name, await work());
+  if (!world.replaying) {
+    const entry = { name, kind, status: "running", threadId: null, detail: null };
+    world.steps.push(entry);
+    try {
+      world.journal.set(name, await work(entry));
+      entry.status = "completed";
+    } catch (error) {
+      Object.assign(entry, { status: "failed", detail: error.message });
+      throw error;
+    }
+  }
   assert.ok(world.journal.has(name), `the replay asks for a step that the run did not have: ${name}`);
   const stored = world.journal.get(name);
   return stored === undefined ? undefined : structuredClone(stored);
@@ -111,7 +124,7 @@ const withNewFields = (returns, value) => ({
   ...value,
 });
 const NEW_THREAD_OPTIONS = ["project", "model", "workspace", "runtimeMode", "interactionMode", "environment", "title"];
-const script = async (name, options) => {
+const script = async (name, options, entry) => {
   const refused = NEW_THREAD_OPTIONS.filter((key) => options.thread !== undefined && key in options);
   assert.deepEqual(refused, [], `${name} continues a thread, which T3 refuses with new-thread options`);
   here().briefs[name] = options.brief;
@@ -120,20 +133,23 @@ const script = async (name, options) => {
     .filter((k) => name.startsWith(k))
     .sort((a, b) => b.length - a.length)[0];
   assert.ok(kind, `no script for agent ${name}`);
-  const thread = options.thread ?? threadOf(name);
+  const thread = (entry.threadId = options.thread ?? threadOf(name));
   const value = withNewFields(options.returns, await here().agents[kind](name, options));
   return { outcome: "done", value: checked(options.returns, value, name), thread };
 };
 /** Each run has its own threads. */
 const threadOf = (name) => (here().child ? `thread-${here().child}:${name}` : `thread-${name}`);
-const runAgent = (name, options) => effect(() => journaled(name, () => script(name, options)));
+const runAgent = (name, options) => effect(() => journaled(name, (entry) => script(name, options, entry), "agent"));
 const tryAgent = (name, options) =>
   effect(() =>
-    journaled(name, () =>
-      script(name, options).catch((error) => {
-        if (error instanceof Failed) return { outcome: "failed", reason: error.message, thread: options.thread ?? threadOf(name) };
-        throw error;
-      }),
+    journaled(
+      name,
+      (entry) =>
+        script(name, options, entry).catch((error) => {
+          if (error instanceof Failed) return { outcome: "failed", reason: error.message, thread: options.thread ?? threadOf(name) };
+          throw error;
+        }),
+      "agent",
     ),
   );
 const definitions = new Map();
@@ -159,11 +175,16 @@ globalThis.T3 = {
   ask: (name, options) =>
     effect(() => {
       here().asked.push({ name, ...options });
-      return journaled(name, async () => {
-        const answer = here().answers.shift();
-        assert.ok(answer === undefined || options.choices.includes(answer.choice), `no such choice: ${answer?.choice}`);
-        return answer && { value: answer };
-      });
+      return journaled(
+        name,
+        async () => {
+          here().onAsk?.(name);
+          const answer = here().answers.shift();
+          assert.ok(answer === undefined || options.choices.includes(answer.choice), `no such choice: ${answer?.choice}`);
+          return answer && { value: answer };
+        },
+        "ask",
+      );
     }),
   stop: (reason) => effect(() => Promise.reject(new Stopped(reason))),
   store: {
@@ -184,7 +205,7 @@ globalThis.T3 = {
       const parent = here();
       assert.equal(parent.child, undefined, "a child run starts no run");
       named(`${name}/start`);
-      return journaled(name, () => parent.runChild(name, definition, payload));
+      return journaled(name, () => parent.runChild(name, definition, payload), "invoke");
     }),
 };
 
@@ -347,7 +368,7 @@ export class Run {
   }
 
   async go() {
-    top = Object.assign(this, { journal: new Map(), briefs: {}, options: {}, children: {}, replaying: false });
+    top = Object.assign(this, { journal: new Map(), steps: [], briefs: {}, options: {}, children: {}, replaying: false });
     process.env.HOME = process.env.USERPROFILE = this.home;
     process.env.T3CODE_HOME = path.join(this.home, ".t3");
     const result = await this.execute();
@@ -381,6 +402,9 @@ export class Run {
       child: name,
       payload: checked(definition.options.payload, payload, `the payload of ${name}`),
       journal: new Map(),
+      steps: [],
+      workflow: definition.name,
+      outcome: undefined,
       briefs: {},
       options: {},
       answers: [...(this.partAnswers?.[name] ?? [])],
@@ -403,6 +427,7 @@ export class Run {
       child.replaying = true;
       assert.deepEqual(await go(), outcome, `${name}: the replay ended differently`);
       assert.deepEqual(child.seen(), first, `${name}: the replay took other steps`);
+      child.outcome = outcome;
       return outcome;
     });
   }
