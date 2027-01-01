@@ -2,6 +2,7 @@
 
 use crate::casting::{entries, strings, Casting};
 use crate::role::Target;
+use crate::roles_file::{worker_name, MAX_WORKERS};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Lead {
@@ -26,6 +27,12 @@ pub fn independence(
             "skill default: ask the user before using it"
         };
         out.push(format!("{message}; {source}"));
+    };
+    // `worker` and the written worker_N; a copy of worker is not in `roles`, so it warns once.
+    let workers = || {
+        (1..=MAX_WORKERS)
+            .map(worker_name)
+            .filter_map(|name| roles.get(&name).map(|target| (name, target)))
     };
     let lead_role = roles.get("lead");
     // With --lead the lead role is not what the others are compared with.
@@ -69,21 +76,21 @@ pub fn independence(
                 );
             }
         }
-        if let Some(worker) = roles.get("worker") {
+        for (worker_role, worker) in workers() {
             if worker.provider == provider
                 && model.is_some_and(|m| m.eq_ignore_ascii_case(&worker.model))
             {
                 warn(
                     format!(
-                        "roles \"worker\" and \"lead\" use the same {provider} model ({}): this weakens the independence of the build from the lead",
+                        "roles \"{worker_role}\" and \"lead\" use the same {provider} model ({}): this weakens the independence of the build from the lead",
                         worker.model
                     ),
-                    &["worker", lead_name],
+                    &[&worker_role, lead_name],
                 );
             }
         }
     }
-    if let Some(worker) = roles.get("worker") {
+    for (worker_role, worker) in workers() {
         for name in strings(&casting.0["independence"]["differsFromWorker"]) {
             if roles
                 .get(name)
@@ -91,10 +98,10 @@ pub fn independence(
             {
                 warn(
                     format!(
-                        "role \"{name}\" is on {}, the same provider as role \"worker\": this weakens the rule that it differs from the worker",
+                        "role \"{name}\" is on {}, the same provider as role \"{worker_role}\": this weakens the rule that it differs from the worker",
                         worker.provider
                     ),
-                    &[name, "worker"],
+                    &[name, &worker_role],
                 );
             }
         }

@@ -27,6 +27,7 @@ fn assert_todays_cast(out: &Value) {
     let expected = fixture_json("resolve.json");
     assert_eq!(out["roles"], expected["roles"]);
     assert_eq!(out["scenes"], expected["scenes"]);
+    assert_eq!(out["workers"], expected["workers"]);
     assert_eq!(out["errors"], json!([]));
     assert_eq!(out["warnings"], json!([]));
 }
@@ -246,7 +247,7 @@ fn every_broken_shape_names_its_line_and_shows_an_example() {
 
 #[test]
 fn every_wrong_value_names_its_line_and_the_choices() {
-    let roles = "valid: astra_deep, fact_check, lead, options, planner, reviewer, scout_antigravity, scout_claude, second_reviewer, worker";
+    let roles = "valid: astra_deep, fact_check, lead, options, planner, reviewer, scout_antigravity, scout_claude, second_reviewer, worker, worker_2, worker_3";
     refused(
         "builder: { model: gpt-sol }",
         &["line 1: role \"builder\": unknown role", roles],
@@ -261,7 +262,7 @@ fn every_wrong_value_names_its_line_and_the_choices() {
     );
     refused(
         "worker:\n  speed: fast",
-        &["line 2: role \"worker\": unknown field \"speed\"; valid: provider, model, effort"],
+        &["line 2: role \"worker\": unknown field \"speed\"; valid: provider, model, effort, count"],
     );
     worker_refused(
         "worker: { provider: mistral, model: x-1 }",

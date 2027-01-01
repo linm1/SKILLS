@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
-import { approve, built, plan, Run } from "./harness.mjs";
+import { approve, built, plan, Run, current as test } from "./harness.mjs";
 
 const SCOUTS = ["scout-code-haiku", "scout-tests-haiku", "scout-risks-helium", "scout-sources-helium"];
 const shortPlan = (more) => ({ ...plan, files: [], isSmall: true, notSmallReason: "", ...more });

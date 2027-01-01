@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
-import { approve, built, git, plan, Run } from "./harness.mjs";
+import { approve, built, git, plan, Run, current as test } from "./harness.mjs";
 
 const report = { summary: "", relevantFiles: [], findings: [], verificationCommands: [], complexity: "small", complexityReason: "" };
 const options = { decisionQuestion: "", options: [], recommendation: "", rationale: "", factsChecked: [], factsAssumed: [] };

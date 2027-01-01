@@ -450,8 +450,11 @@ fn models(args: &Args, paths: &Paths, casting: &Casting, report: &mut Report) {
                 "No local T3 model list found, so the models are not checked: open T3 Code once, or pass --capabilities.".into(),
             );
             report.errors.extend(file.errors);
-            for (name, line) in &file.roles {
-                let checked = role::resolve_line(name, line, &live, casting, &mut report.warnings);
+            // An empty worker_N line repeats `worker`, which is checked under its own name.
+            for (name, line) in file.roles.iter().filter(|(_, l)| !l.fields.is_empty()) {
+                let role = role::base_role(name, &file.roles, &live, casting);
+                let checked =
+                    role::resolve_line(name, &role, line, &live, casting, &mut report.warnings);
                 report.errors.extend(checked.err());
             }
             return;
@@ -465,6 +468,7 @@ fn models(args: &Args, paths: &Paths, casting: &Casting, report: &mut Report) {
     let working: BTreeMap<String, Target> = roles
         .resolved
         .iter()
+        .chain(&roles.extra)
         .filter_map(|(name, r)| Some((name.clone(), r.as_ref().ok()?.clone())))
         .collect();
     report.warnings.extend(roles.warnings.clone());

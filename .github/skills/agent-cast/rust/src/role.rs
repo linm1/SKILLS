@@ -3,8 +3,9 @@
 use crate::casting::{text, Casting};
 use crate::catalog::{Catalog, Model};
 use crate::model_id;
-use crate::roles_file::{error, RoleLine};
+use crate::roles_file::{error, worker_name, RoleLine, MAX_WORKERS};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 #[derive(Clone)]
 pub struct Target {
@@ -242,15 +243,46 @@ pub fn effort_choice<'a>(
         .or_else(|| usable().find(|(id, _)| casting.hinted(id)))
 }
 
-/// Resolves a role that roles.yaml gives at least one field for.
+/// The role a roles.yaml line is read against. worker_2 and worker_3 have no default of their own:
+/// theirs is `worker` as written, its roles.yaml line over the default, never a pin.
+pub fn base_role(
+    name: &str,
+    lines: &BTreeMap<String, RoleLine>,
+    catalog: &Catalog,
+    casting: &Casting,
+) -> Value {
+    if !(2..=MAX_WORKERS).any(|n| worker_name(n) == name) {
+        return casting.role(name).clone();
+    }
+    let worker = casting.role("worker");
+    let line = lines.get("worker");
+    let written = |key: &str| Some(line?.fields.get(key)?.value.as_str());
+    let provider = written("provider").map_or(
+        text(worker, "providerInstanceId").to_string(),
+        // A wrong name is the worker line's error; here it just is not listed.
+        |p| find_provider(p, catalog, casting).unwrap_or_else(|_| p.into()),
+    );
+    let family = written("model").unwrap_or(text(worker, "family"));
+    let effort = written("effort")
+        .or_else(|| casting.default_effort(worker).map(|(_, value)| value))
+        .filter(|e| !e.eq_ignore_ascii_case("default"));
+    let mut role = json!({"providerInstanceId": provider, "family": family});
+    if let Some(effort) = effort {
+        let option = casting.effort_option(&provider).unwrap_or("effort");
+        role["options"] = json!({ option: effort });
+    }
+    role
+}
+
+/// Resolves a role that roles.yaml gives at least one field for; `role` is its `base_role`.
 pub fn resolve_line(
     name: &str,
+    role: &Value,
     line: &RoleLine,
     catalog: &Catalog,
     casting: &Casting,
     warnings: &mut Vec<String>,
 ) -> Resolved {
-    let role = casting.role(name);
     let fail =
         |number: usize, what: String, valid: String| error(number, Some(name), &what, &valid);
     let field = |key: &str| line.fields.get(key);

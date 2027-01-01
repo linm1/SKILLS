@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { built, Run } from "./harness.mjs";
+import { built, Run, current as test } from "./harness.mjs";
 
 const NEEDS_TWO = "process.exit(require('fs').readFileSync('code.txt','utf8') === 'two' ? 0 : 1)";
 const reject = () => ({ verdict: "changes_requested", summary: "no", findings: [] });

@@ -19,6 +19,11 @@ options:           { provider: google,    model: gemini-neon,   effort: high }  
 fact_check:        { provider: openai,    model: gpt-sol,       effort: high }    # checks the plan against the code
 astra_deep:        { provider: openai,    model: gpt-astra,     effort: high }    # deeper fact check, on request
 worker:            { provider: anthropic, model: claude-sonnet, effort: high }    # writes the code
+# Parts that do not need each other can be built at once, by 2 workers, or by 3 with a worker_3 line.
+# Add count: 1, 2 or 3 inside the braces of the worker line to set the number; count: 1 turns it off.
+# A worker_2 or worker_3 line is optional and takes what it leaves out from worker. For example,
+# to put the second worker on another subscription:
+# worker_2:        { provider: openai,    model: gpt-sol,       effort: high }
 reviewer:          { provider: openai,    model: gpt-sol,       effort: high }    # reviews the changes
 second_reviewer:   { provider: google,    model: gemini-neon,   effort: high }    # second review on large tasks
 scout_claude:      { provider: anthropic, model: claude-haiku,  effort: high }    # explores the code
