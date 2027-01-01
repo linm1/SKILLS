@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::fs;
 
 const FULL: &str = "full-access/default";
+const AUTO: &str = "auto/default";
 
 /// Logs its arguments and answers `workflow list` and `workflow show <id>` from files next to it.
 #[cfg(windows)]
@@ -84,10 +85,11 @@ fn set(mut records: Vec<Value>, run: usize, key: &str, value: Value) -> Vec<Valu
 // ── Before there is a run ──
 
 #[test]
-fn a_thread_without_full_access_uses_the_skill() {
+fn a_thread_that_may_not_start_the_workflow_uses_the_skill() {
     let sandbox = t3(&[]);
     for access in [
-        "auto/default",
+        "auto/plan",
+        "auto-accept-edits/default",
         "full-access/plan",
         "approval-required/default",
     ] {
@@ -108,6 +110,28 @@ fn no_run_and_no_error_starts() {
         (&json["cancel"], &json["threads"]),
         (&json!([]), &json!([]))
     );
+}
+
+#[test]
+fn an_auto_thread_starts_the_workflow_and_looks_for_a_lost_start() {
+    assert_eq!(decided(&t3(&[]), &["--access", AUTO]).0, "start");
+    let args = ["--access", AUTO, "--start-error", "no reply"];
+    let sandbox = t3(&fixture("crash-in-part"));
+    unreadable_with(&sandbox, &args, "run (waiting: a task)");
+    let (action, _) = decided(&sandbox, &[&args[..], &["--others", "run"]].concat());
+    assert_eq!(action, "use_skill");
+}
+
+#[test]
+fn an_auto_thread_follows_a_run_but_leaves_its_question_to_the_user() {
+    assert_eq!(about(&fixture("crash-in-part"), AUTO).0, "wait");
+    assert_eq!(about(&fixture("not-approved"), AUTO).0, "report");
+    let only_the_user = "Only the user answers it, not you";
+    for (access, said) in [(AUTO, true), (FULL, false)] {
+        let (action, json) = about(&fixture("blocked-asking"), access);
+        assert_eq!(action, "ask_user");
+        assert_eq!(text(&json["reason"]).contains(only_the_user), said);
+    }
 }
 
 #[test]
@@ -228,7 +252,7 @@ fn a_run_that_cannot_wake_by_itself_is_cancelled_first() {
         let (action, json) = about(records, FULL);
         assert_eq!(action, "cancel_then_skill");
         assert_eq!(json["cancel"], json!(["run"]), "the parent, not the part");
-        let (action, json) = about(records, "auto/default");
+        let (action, json) = about(records, AUTO);
         assert_eq!(action, "ask_user");
         let command = "t3 workflow cancel run --reason \"agent-cast fallback: <why>\"";
         let reason = text(&json["reason"]);
@@ -384,9 +408,9 @@ fn what_the_user_was_told_is_not_told_again_but_something_new_is() {
     );
 
     let stuck = set(fixture("crash-in-part"), 2, "resumesAt", Value::Null);
-    let (_, json) = about(&stuck, "auto/default");
+    let (_, json) = about(&stuck, AUTO);
     assert_eq!(json["question"], "run-part-2/paused");
-    assert_eq!(with(&stuck, "run-part-2/paused", "auto/default").0, "wait");
+    assert_eq!(with(&stuck, "run-part-2/paused", AUTO).0, "wait");
     assert_eq!(
         with(&stuck, "run-part-2/paused", FULL).0,
         "cancel_then_skill"

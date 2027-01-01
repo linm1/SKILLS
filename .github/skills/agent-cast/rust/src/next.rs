@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 const WORKFLOW: &str = "plan-build-review";
 const FULL_ACCESS: &str = "full-access/default";
+/// The user lets such a thread start a run and follow it through the command line, and nothing else.
+const START_ONLY: &str = "auto/default";
 /// The start of the reason that the lead gives when it cancels a run to do the job itself.
 const OUR_CANCEL: &str = "agent-cast fallback:";
 const OPEN: [&str; 3] = ["running", "waiting", "paused"];
@@ -74,11 +76,11 @@ fn decision(action: &'static str, reason: impl Into<String>) -> Decision {
 }
 
 fn without_a_run(args: &Args) -> Result<Decision, String> {
-    if args.access != FULL_ACCESS {
+    if ![FULL_ACCESS, START_ONLY].contains(&args.access) {
         return Ok(decision(
             "use_skill",
             format!(
-                "this thread has {} access and T3 lets only full access start workflow runs",
+                "this thread has {} access: only {FULL_ACCESS} and {START_ONLY} may start the workflow",
                 args.access
             ),
         ));
@@ -152,7 +154,7 @@ fn open_or_ended(runs: &[Run], full_access: bool, asked: &[&str]) -> Decision {
             let mut ask = decision(
                 "ask_user",
                 format!(
-                    "{reason}. A paused run can still wake up, so the user must cancel it first. To go on without the workflow: t3 workflow cancel {0} --reason \"{OUR_CANCEL} <why>\". To only stop the job: t3 workflow cancel {0} --reason \"stopped by the user\"",
+                    "{reason}. A paused run can still wake up, so the user must cancel it first, not you. To go on without the workflow: t3 workflow cancel {0} --reason \"{OUR_CANCEL} <why>\". To only stop the job: t3 workflow cancel {0} --reason \"stopped by the user\"",
                     run.id
                 ),
             );
@@ -171,8 +173,14 @@ fn open_or_ended(runs: &[Run], full_access: bool, asked: &[&str]) -> Decision {
         let mut ask = decision(
             "ask_user",
             format!(
-                "run {} has an open question in T3: {}",
-                asking.id, step.name
+                "run {} has an open question in T3: {}{}",
+                asking.id,
+                step.name,
+                if full_access {
+                    ""
+                } else {
+                    ". Only the user answers it, not you"
+                }
             ),
         );
         ask.question = Some(format!("{}/{}", asking.id, step.name));
