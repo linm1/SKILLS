@@ -4,6 +4,20 @@ use crate::casting::Casting;
 use std::collections::BTreeMap;
 
 const FIELDS: [&str; 3] = ["provider", "model", "effort"];
+/// A field of the `worker` line only.
+const COUNT: &str = "count";
+/// A workflow's Codex pool has 3 places so a fourth worker would only queue, three leave one of the
+/// Claude pool's 4 places for the lead, and every extra pair of workers can conflict.
+pub const MAX_WORKERS: usize = 3;
+
+/// The role of worker `n`: `worker`, `worker_2`, `worker_3`.
+pub fn worker_name(n: usize) -> String {
+    if n == 1 {
+        "worker".into()
+    } else {
+        format!("worker_{n}")
+    }
+}
 
 pub struct Field {
     pub value: String,
@@ -17,9 +31,23 @@ pub struct RoleLine {
 
 #[derive(Default)]
 pub struct RolesFile {
-    /// Only roles that give at least one field.
+    /// Only roles that give at least one field, and every worker_2 or worker_3 line, also empty.
     pub roles: BTreeMap<String, RoleLine>,
+    /// `count` of the `worker` line.
+    pub count: Option<usize>,
     pub errors: Vec<String>,
+}
+
+impl RolesFile {
+    /// How many workers a build can use: `count`, else 2 or the highest worker_N that has a line.
+    pub fn workers(&self) -> usize {
+        self.count.unwrap_or_else(|| {
+            (3..=MAX_WORKERS)
+                .rev()
+                .find(|n| self.roles.contains_key(&worker_name(*n)))
+                .unwrap_or(2)
+        })
+    }
 }
 
 pub fn error(line: usize, role: Option<&str>, what: &str, valid: &str) -> String {
@@ -112,8 +140,14 @@ impl Parser {
         let mut fail = |what: String, valid: &str| {
             self.file.errors.push(error(line, Some(role), &what, valid))
         };
-        let Some(key) = FIELDS.into_iter().find(|f| *f == key) else {
-            return fail(format!("unknown field \"{key}\""), &FIELDS.join(", "));
+        let fields_of_role = || {
+            FIELDS
+                .into_iter()
+                .chain((role == "worker").then_some(COUNT))
+        };
+        let Some(key) = fields_of_role().find(|f| *f == key) else {
+            let valid: Vec<&str> = fields_of_role().collect();
+            return fail(format!("unknown field \"{key}\""), &valid.join(", "));
         };
         if fields.contains_key(key) {
             return fail(
@@ -121,7 +155,13 @@ impl Parser {
                 "each field once",
             );
         }
+        let counts: Vec<String> = (1..=MAX_WORKERS).map(|n| n.to_string()).collect();
+        let valid_counts = counts.join(", ");
         match scalar(raw) {
+            Some(value) if key == COUNT && !counts.iter().any(|c| c == value) => fail(
+                format!("count \"{value}\" is not a number of workers"),
+                &valid_counts,
+            ),
             Some(value) => {
                 fields.insert(
                     key,
@@ -131,7 +171,14 @@ impl Parser {
                     },
                 );
             }
-            None => fail(format!("cannot read the value of \"{key}\""), &self.example),
+            None => fail(
+                format!("cannot read the value of \"{key}\""),
+                if key == COUNT {
+                    &valid_counts
+                } else {
+                    &self.example
+                },
+            ),
         }
     }
 
@@ -185,8 +232,14 @@ impl Parser {
     }
 
     fn keep(&mut self, open: Option<(String, RoleLine, bool)>) {
-        if let Some((name, role, _)) = open {
-            if !role.fields.is_empty() {
+        if let Some((name, mut role, _)) = open {
+            // Not a role field: a line with only a count must leave the role as the default.
+            if let Some(count) = role.fields.remove(COUNT) {
+                self.file.count = count.value.parse().ok();
+            }
+            // An empty numbered line still says that this worker exists.
+            let numbered = (2..=MAX_WORKERS).any(|n| worker_name(n) == name);
+            if numbered || !role.fields.is_empty() {
                 self.file.roles.insert(name, role);
             }
         }
@@ -195,8 +248,26 @@ impl Parser {
 
 /// The user's roles.yaml.
 pub fn parse(text: &str, casting: &Casting) -> RolesFile {
-    let names = casting.role_names().into_iter().map(String::from).collect();
-    read(text, Some(names), casting.example_line())
+    let mut names: Vec<String> = casting.role_names().into_iter().map(String::from).collect();
+    if names.contains(&worker_name(1)) {
+        names.extend((2..=MAX_WORKERS).map(worker_name));
+        names.sort();
+    }
+    let mut file = read(text, Some(names), casting.example_line());
+    if let Some(count) = file.count {
+        for n in count + 1..=MAX_WORKERS {
+            let name = worker_name(n);
+            if let Some(role) = file.roles.get(&name) {
+                file.errors.push(error(
+                    role.line,
+                    Some(&name),
+                    &format!("count is {count}, so this worker never runs"),
+                    &format!("a count of at least {n}, or no {name} line"),
+                ));
+            }
+        }
+    }
+    file
 }
 
 /// The skill's roles.example.yaml, which defines the roles.

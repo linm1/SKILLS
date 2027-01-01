@@ -3,7 +3,7 @@
 use crate::casting::{entries, strings, text, Casting};
 use crate::catalog::{self, Catalog};
 use crate::role::{self, Resolved, Target};
-use crate::roles_file::{self, RolesFile};
+use crate::roles_file::{self, worker_name, RolesFile, MAX_WORKERS};
 use crate::warnings::{independence, Lead};
 use crate::{drift, Paths};
 use serde_json::{json, Map, Value};
@@ -90,6 +90,8 @@ pub fn read_roles(
 #[derive(Default)]
 pub struct Roles {
     pub resolved: BTreeMap<String, Resolved>,
+    /// The written worker_2 and worker_3 lines; not part of the output's `roles`.
+    pub extra: BTreeMap<String, Resolved>,
     pub customised: BTreeSet<String>,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
@@ -106,7 +108,8 @@ pub fn resolve_roles(casting: &Casting, file: &RolesFile, own: &Catalog, live: &
                 roles.customised.insert(name.into());
             }
             let catalog = if custom { live } else { own };
-            let resolved = role::resolve_line(name, line, catalog, casting, &mut roles.warnings);
+            let resolved =
+                role::resolve_line(name, role, line, catalog, casting, &mut roles.warnings);
             if let Err(message) = &resolved {
                 roles.errors.push(message.clone());
             }
@@ -126,6 +129,23 @@ pub fn resolve_roles(casting: &Casting, file: &RolesFile, own: &Catalog, live: &
             resolved
         };
         roles.resolved.insert(name.into(), resolved);
+    }
+    for name in (2..=MAX_WORKERS).map(worker_name) {
+        let Some(line) = file.roles.get(&name) else {
+            continue;
+        };
+        // Only the user writes these lines.
+        roles.customised.insert(name.clone());
+        // An empty line is `worker` as written: nothing new to resolve or report.
+        if line.fields.is_empty() {
+            continue;
+        }
+        let role = role::base_role(&name, &file.roles, live, casting);
+        let resolved = role::resolve_line(&name, &role, line, live, casting, &mut roles.warnings);
+        if let Err(message) = &resolved {
+            roles.errors.push(message.clone());
+        }
+        roles.extra.insert(name, resolved);
     }
     roles
 }
@@ -311,6 +331,7 @@ pub struct Args<'a> {
 struct Report {
     roles: Map<String, Value>,
     scenes: Map<String, Value>,
+    workers: Vec<Value>,
     warnings: Vec<String>,
     errors: Vec<String>,
 }
@@ -367,7 +388,36 @@ fn resolve(args: &Args, paths: &Paths) -> Result<Report, Vec<String>> {
     let out_scenes: Map<String, Value> = entries(&casting.0["scenes"])
         .map(|(name, scene)| (name.clone(), scenes.scene(name, scene, pins.get(name))))
         .collect();
-    let (working, pinned_roles) = dispatched(&casting, &roles, &out_scenes);
+    // A worker without its own line runs as the `work` scene does, so a pin counts for it too.
+    let workers = out_scenes.get("work").map_or_else(Vec::new, |work| {
+        (1..=file.workers())
+            .map(|n| {
+                let name = worker_name(n);
+                match roles.extra.get(&name) {
+                    Some(own) => role::to_json(own),
+                    // An empty worker_N line is `worker` as written, so without its pin.
+                    None if n > 1 && file.roles.contains_key(&name) => {
+                        role::to_json(&roles.resolved["worker"])
+                    }
+                    None => work.clone(),
+                }
+            })
+            .collect()
+    });
+    let (mut working, pinned_roles) = dispatched(&casting, &roles, &out_scenes);
+    for (name, resolved) in &roles.extra {
+        if let Ok(target) = resolved {
+            working.insert(name.clone(), target.clone());
+        }
+    }
+    // A pin may have moved `worker` away from what an empty line still runs on.
+    if pinned_roles.contains("worker") {
+        if let Some(Ok(target)) = roles.resolved.get("worker") {
+            for (name, _) in file.roles.iter().filter(|(_, l)| l.fields.is_empty()) {
+                working.insert(name.clone(), target.clone());
+            }
+        }
+    }
     let mut warnings = roles.warnings.clone();
     warnings.append(&mut scenes.warnings);
     warnings.extend(independence(
@@ -387,6 +437,7 @@ fn resolve(args: &Args, paths: &Paths) -> Result<Report, Vec<String>> {
     Ok(Report {
         roles: out_roles,
         scenes: out_scenes,
+        workers,
         warnings,
         errors,
     })
@@ -396,6 +447,7 @@ pub fn command(args: &Args, paths: &Paths) -> i32 {
     let report = resolve(args, paths).unwrap_or_else(|errors| Report {
         roles: Map::new(),
         scenes: Map::new(),
+        workers: Vec::new(),
         warnings: Vec::new(),
         errors,
     });
@@ -406,7 +458,7 @@ pub fn command(args: &Args, paths: &Paths) -> i32 {
         eprintln!("ERROR: {message}");
     }
     let ok = report.errors.is_empty();
-    let out = json!({"ok": ok, "roles": report.roles, "scenes": report.scenes, "warnings": report.warnings, "errors": report.errors});
+    let out = json!({"ok": ok, "roles": report.roles, "scenes": report.scenes, "workers": report.workers, "warnings": report.warnings, "errors": report.errors});
     crate::print_json(&out);
     i32::from(!ok)
 }
