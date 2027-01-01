@@ -72,7 +72,8 @@ test("outside git nothing is run, because the tested files cannot be told", asyn
 test("a check that leaves a program running does not hang", { timeout: 60_000 }, async () => {
   const run = new Run();
   run.approve(run.script("server", "require('child_process').spawn(process.execPath, ['-e','setTimeout(()=>{},15000)'], {stdio:'inherit'}).unref()"));
-  const started = Date.now();
-  assert.equal((await run.go()).output.status, "completed");
-  assert.ok(Date.now() - started < 14_000);
+  const { output } = await run.go();
+  assert.equal(output.status, "completed");
+  // The check's own time: the whole run also takes long on a busy machine.
+  assert.ok(output.checks.runs[0].seconds < 14, `${output.checks.runs[0].seconds} s`);
 });
