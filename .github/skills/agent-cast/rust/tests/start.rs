@@ -143,8 +143,10 @@ fn texts(dir: &Path, found: &mut Vec<(String, String)>) {
 fn no_text_of_the_skill_puts_a_payload_on_the_command_line() {
     let mut found = Vec::new();
     texts(&bundle(), &mut found);
-    let readme = bundle().join("../../../README.md");
-    found.push(("README.md".into(), fs::read_to_string(readme).unwrap()));
+    // The repository's own; the release package has none.
+    if let Ok(readme) = fs::read_to_string(bundle().join("../../../README.md")) {
+        found.push(("README.md".into(), readme));
+    }
     for (name, text) in &found {
         let payload = text.replace("--input-file", "").contains("--input");
         assert!(
