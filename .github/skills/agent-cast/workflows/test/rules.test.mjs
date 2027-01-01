@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { approve, plan, Run } from "./harness.mjs";
+import { approve, plan, Run, current as test } from "./harness.mjs";
 
 const finding = (rule, more = {}) => ({
   severity: "P1",

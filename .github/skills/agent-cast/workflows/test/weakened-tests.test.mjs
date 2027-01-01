@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
-import { approve, built, git, Run } from "./harness.mjs";
+import { approve, built, git, Run, current as test } from "./harness.mjs";
 
 const lines = (...all) => `${all.join("\n")}\n`;
 

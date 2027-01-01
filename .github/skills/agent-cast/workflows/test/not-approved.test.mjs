@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { Run } from "./harness.mjs";
+import { Run, current as test } from "./harness.mjs";
 
 const reject = () => ({ verdict: "changes_requested", summary: "no", findings: [] });
 
@@ -17,7 +16,7 @@ test("rounds that end without approval ask nothing and return as not approved", 
   assert.equal(output.workingDir, run.project);
   assert.equal(output.openFindings.length, 1);
   assert.match(run.titles.at(-1), /^NOT APPROVED: /);
-  assert.ok(run.tags.includes("not-approved") && run.tags.includes("plan-build-review") && run.tags.includes("v9"), run.tags);
+  assert.ok(run.tags.includes("not-approved") && run.tags.includes("plan-build-review") && run.tags.includes(`v${run.version}`), run.tags);
 });
 
 test("the reason names what stands against approval", async () => {

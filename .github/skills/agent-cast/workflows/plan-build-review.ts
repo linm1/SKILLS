@@ -23,7 +23,24 @@
  * shown as text and never run. "completed" means the approved commands passed on the
  * files that were reviewed; without an approved command the result is "completed_unchecked".
  *
- * Version 9 is what a new run uses. Version 8 stays registered until its open runs end, and has none of this:
+ * Version 10 is what a new run uses: version 9, plus parts that several builders build at the same time.
+ *   - The plan may split the job into parts with their own files, criteria and dependencies, which the fact-check
+ *     audits. With 2 or 3 usable `workers`, a git worktree build and 2 or more independent parts, each part is a run
+ *     of `plan-build-review-part`: build, consults, checks, adversarial review and fixes in a worktree of its own.
+ *     Otherwise one worker builds as in version 9, and `oneWorkerReason` says why.
+ *   - Approved parts are merged into the worktree of the first one, never into the project folder, and nothing is
+ *     committed on a branch. Conflicts are settled by the part's own builder. A dependent part starts from the
+ *     merged result. Then one gate: all approved commands, and one review of how the parts fit, which also reads in
+ *     full every file that a join or a gate fix changed after the parts' own reviews. A file that differs afterwards
+ *     in the folder that is delivered means the run is not approved.
+ *   - A command that needs another part may wait for the merge. It is never reported as passed, and must pass there.
+ *   - A part that is not approved is not merged, and the run is not approved. A part that failed is started once more.
+ *     After the split a dead agent pauses nothing: it ends its part, its join or the gate as not approved.
+ *   - Files that change where no builder was meant to change them are listed (`strayChanges`), never undone. Not
+ *     seen: files that git ignores, folders without git, builds on another machine.
+ *   - A stop because a tool, model or agent failed has the tag `technical-stop`.
+ *
+ * Version 9 stays registered until its open runs end, as version 8 does. Version 8 has none of this:
  *   - Scouts, planners and fact-checkers are read-only by their brief only. The files of the project's repository are
  *     stored before the first agent (`files-before-agents`) and compared after the short plan, the scouts, the plan
  *     stage and each fact-check round. A difference stops the run and names the files; nothing is undone. In a linked
@@ -75,7 +92,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { DatabaseSync } from "node:sqlite";
 
-const { workflow, step, agent, ask, stop, store, title, tags, runs, within } = T3;
+const { workflow, step, agent, ask, stop, store, title, tags, runs, within, invoke } = T3;
 
 type ReviewerId = "sol" | "neon";
 type Depth = "small" | "medium" | "large";
@@ -3652,13 +3669,2382 @@ function filesChangedFinding(dir: string, issue: string): FindingV9T {
   };
 }
 
-function definePlanBuildReviewV9(version: number, reviewerOrder: readonly ReviewerId[]) {
+// ── Version 10: parts that several builders build at the same time ─────────────
+
+const MAX_WORKERS = 3;
+const MAX_PART_STARTS = 2;
+const TECHNICAL_STOP = "technical-stop";
+
+const WORKER_FIELDS = { workers: Schema.Array(ModelRefV7), workerProblems: Schema.Array(Schema.String) };
+const ResolvedModelsV10 = Schema.Struct({ ...ResolvedModelsV7.fields, ...WORKER_FIELDS });
+const ResolvedShortModelsV10 = Schema.Struct({ ...ResolvedModelsV9.fields, ...WORKER_FIELDS });
+
+/** The usable targets in `workers` of `agent-cast resolve`; an older program names only the work scene. */
+function workersOf(cast: ResolvedCastV7 & { workers?: CastTargetV7[] }) {
+  const listed = cast.workers ?? [cast.scenes?.work as CastTargetV7];
+  const usable = (target: CastTargetV7) => Boolean(target?.providerInstanceId && target.model);
+  return {
+    workers: listed.filter(usable).slice(0, MAX_WORKERS).map((target) => toAgentModel("worker", target)),
+    workerProblems: listed.flatMap((target, i) =>
+      usable(target) ? [] : [`worker ${i + 1}: ${target?.error ?? "missing from the agent-cast output"}`],
+    ),
+  };
+}
+
+const PlanPart = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  instructions: Schema.String,
+  files: Schema.Array(Schema.String),
+  dependsOn: Schema.Array(Schema.String),
+  acceptanceCriteria: Schema.Array(Schema.String),
+});
+type PartT = typeof PlanPart.Type;
+const PlanResultV10 = Schema.Struct({ ...PlanResult.fields, parts: Schema.Array(PlanPart), splitReason: Schema.String });
+type PlanV10T = typeof PlanResultV10.Type;
+const FactCheckResultV10 = Schema.Struct({ ...FactCheckResult.fields, splitSafe: Schema.Boolean, splitProblem: Schema.String });
+type FactCheckV10T = typeof FactCheckResultV10.Type;
+
+const SPLIT_PLAN_BLOCK = [
+  "",
+  "Also return `parts` and `splitReason`. Several builders can work at the same time, each in its own git worktree, and code joins their work.",
+  "- Give `parts` only when at least two parts can be built at the same time without needing each other. An empty `parts` means one builder, and is the right answer when in doubt.",
+  "- Each part has `id`, `title`, `instructions`, `acceptanceCriteria` (what must be true of this part alone), `files` and `dependsOn`. `files` names every file or folder the part will create or change (tests and docs too), relative to the repository root.",
+  "- No file is in two parts.",
+  "- Ask for no more independent parts than there are builders, unless it really helps: extra ones wait for a free place.",
+  "- An interface that two parts share is written out in `planMarkdown` word for word, or is its own earlier part.",
+  "- Generated files, lockfiles, registries and index files, migrations and version numbers belong to one part, or to a later part.",
+  "- `dependsOn` lists the ids of earlier parts that this part needs; such a part is built after the others.",
+  "- `splitReason`: why the split is safe, or why not to split.",
+];
+
+const partLine = (part: PartT) =>
+  `- ${onOneLine(part.id)} (${onOneLine(part.title)}); files: ${nameFiles(part.files) || "none named"}${part.dependsOn.length ? `; needs: ${nameFiles(part.dependsOn)}` : ""}`;
+
+/** What the fact-checker is asked about the split. */
+function formatSplitAudit(plan: PlanV10T): string[] {
+  return [
+    "",
+    "The plan's split into parts that are built at the same time. Audit it against the code and return `splitSafe` and `splitProblem`: no file is needed by two parts that are built at the same time (also not through generated files, lockfiles, registries, index files, migrations or version numbers), no such part needs what another one builds, and a shared interface is written out word for word. With no parts, return `splitSafe: true`. An unsafe split is no blocking issue of the plan: say it only in these two fields.",
+    ...(plan.parts.length
+      ? plan.parts.flatMap((part) => [partLine(part), `  ${part.instructions}`])
+      : ["- no parts (one builder)"]),
+    `Reason given: ${plan.splitReason}`,
+  ];
+}
+
+/** A declared path, comparable: lower case, `/`, a glob cut to its fixed leading folder ("" is everything). */
+function declaredPath(file: string): string {
+  const segments = file.trim().replace(/\\/g, "/").toLowerCase().split("/").filter((s) => s !== "" && s !== ".");
+  const glob = segments.findIndex((segment) => /[*?[{]/.test(segment));
+  return (glob < 0 ? segments : segments.slice(0, glob)).join("/");
+}
+
+/** The same file or folder, or one inside the other. */
+function pathsOverlap(a: string, b: string): boolean {
+  return a === "" || b === "" || a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+/** Why these parts cannot be built at the same time, or null. */
+function whyNotSplit(parts: readonly PartT[]): string | null {
+  const independent = parts.filter((part) => part.dependsOn.length === 0);
+  if (independent.length < 2) return "fewer than 2 parts can be built at the same time";
+  const ids = new Set<string>();
+  for (const part of parts) {
+    if (!part.id.trim() || ids.has(part.id)) return "a part id is empty or used twice";
+    const name = onOneLine(part.id);
+    if (part.dependsOn.some((id) => !ids.has(id))) return `part ${name} depends on something that is not an earlier part`;
+    ids.add(part.id);
+    if (!part.files.some((file) => file.trim())) return `part ${name} names no files`;
+    const absolute = part.files.find((file) => /^\s*([\\/~]|[a-z]:)/i.test(file));
+    if (absolute !== undefined) return `part ${name} names an absolute path: ${onOneLine(absolute)}`;
+    const upward = part.files.find((file) => file.trim().split(/[\\/]/).includes(".."));
+    if (upward !== undefined) return `part ${name} names a path with \`..\`: ${onOneLine(upward)}`;
+  }
+  const declared = independent.map((part) => part.files.filter((file) => file.trim()).map(declaredPath));
+  for (let i = 0; i < declared.length; i++) {
+    for (let j = i + 1; j < declared.length; j++) {
+      const shared = declared[i].find((a) => declared[j].some((b) => pathsOverlap(a, b)));
+      if (shared !== undefined) {
+        return `parts ${onOneLine(independent[i].id)} and ${onOneLine(independent[j].id)} both change ${onOneLine(shared) || "everything"}`;
+      }
+    }
+  }
+  return null;
+}
+
+/** Why one builder does the whole plan, or null. Git's part of the answer is `whyNoTreeMerge`. */
+function whyOneWorker(run: {
+  depth: Depth;
+  useWorktree: boolean;
+  linked: boolean;
+  isGitRepo: boolean;
+  workers: number;
+  factCheckRounds: number;
+  factCheck: FactCheckV10T;
+  plan: PlanV10T;
+}): string | null {
+  const parts = run.plan.parts ?? [];
+  if (run.depth === "small") return "this is a small job";
+  if (!run.useWorktree) return 'the build runs in the project folder (workspace "root")';
+  if (run.linked) return "the run uses a linked environment";
+  if (!run.isGitRepo) return "this is not a git project";
+  if (run.workers < 2) return "fewer than 2 usable workers";
+  if (run.factCheckRounds === 0) return "no fact-check ran";
+  if (run.factCheck.verdict !== "approved") return "the last fact-check did not approve the plan";
+  if (parts.length === 0) return `the plan did not split the work into parts${run.plan.splitReason ? `: ${onOneLine(run.plan.splitReason)}` : ""}`;
+  if (!run.factCheck.splitSafe) return `the fact-checker judged the split unsafe: ${onOneLine(run.factCheck.splitProblem)}`;
+  return whyNotSplit(parts);
+}
+
+// ── Version 10: joining the work of two worktrees (only called inside `step(...)`) ──
+
+const OBJECT_ID = /^[0-9a-f]{40,64}$/;
+const JOIN_MAX_BUFFER = 64 * 1024 * 1024;
+const JOIN_IDENTITY = ["-c", "user.name=agent-cast", "-c", "user.email=agent-cast@example.invalid"];
+/** Fixed, so that a join step that runs twice makes the same commit. */
+const JOIN_DATES = { GIT_AUTHOR_DATE: "@0 +0000", GIT_COMMITTER_DATE: "@0 +0000" };
+
+/** Git 2.38 or newer can merge two trees without a worktree. */
+async function whyNoTreeMerge(dir: string): Promise<string | null> {
+  const probe = await runGit(dir, ["merge-tree", "--write-tree", "-z", "--name-only", "--messages", "HEAD", "HEAD"], CHECK_GIT_TIMEOUT_MS);
+  if (probe.ok && OBJECT_ID.test(probe.stdout.split("\0")[0])) return null;
+  return `git cannot join work here (\`git merge-tree --write-tree\` needs git 2.38): ${onOneLine(probe.stderr.trim())}`;
+}
+
+/** git with its own environment, which `runGit` cannot give. */
+function gitWithEnv(dir: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<CommandResult> {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["--no-optional-locks", "-C", dir, "-c", "core.quotepath=false", "-c", "core.safecrlf=false", ...args],
+      { env, timeout: CHECK_GIT_TIMEOUT_MS, maxBuffer: JOIN_MAX_BUFFER, encoding: "utf8", windowsHide: true },
+      (error, stdout, stderr) =>
+        resolve({ ok: !error, stdout: stdout ?? "", stderr: stderr || error?.message || "", maxBufferHit: false }),
+    );
+  });
+}
+
+async function mustGit(dir: string, args: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const res = await gitWithEnv(dir, args, env);
+  if (!res.ok) throw new Error(`git ${args.join(" ")} failed in ${dir}: ${res.stderr.trim()}`);
+  return res.stdout;
+}
+
+/** Whether the file is on disk under exactly this name: some disks also answer to another case. */
+async function isOnDisk(top: string, file: string): Promise<boolean> {
+  let at = top;
+  for (const name of file.split("/")) {
+    const names = await fs.promises.readdir(at).catch((): string[] => []);
+    if (!names.some((found) => found.normalize("NFC") === name.normalize("NFC"))) return false;
+    at = path.join(at, name);
+  }
+  return !(await fs.promises.lstat(at)).isDirectory();
+}
+
+/**
+ * Runs `use` with a throwaway index that holds what the worktree holds now. Its own index and HEAD stay as they are.
+ * `known`: commits or trees that were written into this folder. A file of theirs that git ignores is in no index.
+ */
+async function withWorktreeTree<T>(
+  dir: string,
+  known: readonly string[],
+  use: (tree: string, env: NodeJS.ProcessEnv) => Promise<T>,
+): Promise<T> {
+  const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), "agent-cast-join-"));
+  const index = path.join(folder, "index");
+  const env = { ...process.env, ...JOIN_DATES, GIT_INDEX_FILE: index };
+  try {
+    // Starts from the worktree's own index, so that a file staged although git ignores it stays in.
+    const own = path.resolve(dir, (await mustGit(dir, ["rev-parse", "--git-path", "index"])).trim());
+    const at = await fs.promises.stat(own).catch(() => null);
+    if (at) {
+      await fs.promises.copyFile(own, index);
+      // Git rereads a file that is not older than its index, so the copy keeps that time, rounded down.
+      await fs.promises.utimes(index, at.atime, Math.floor(at.mtimeMs / 1000));
+    } else await mustGit(dir, ["read-tree", "HEAD"], env);
+    await mustGit(dir, ["add", "-A"], env);
+    const writeTree = async () => (await mustGit(dir, ["write-tree"], env)).trim();
+    let tree = await writeTree();
+    if (known.length > 0) {
+      const top = (await mustGit(dir, ["rev-parse", "--show-toplevel"])).trim();
+      const missing = new Set<string>();
+      for (const rev of known) {
+        for (const file of await namesBetween(dir, rev, tree, "D")) if (await isOnDisk(top, file)) missing.add(file);
+      }
+      if (missing.size > 0) {
+        // On a disk that ignores case, the index may still hold the name from before a case-only rename.
+        const wanted = new Set([...missing].map((file) => file.toLowerCase()));
+        const stale: string[] = [];
+        for (const file of parseNullDelimitedPaths(await mustGit(top, ["ls-files", "-z"], env))) {
+          if (!missing.has(file) && wanted.has(file.toLowerCase()) && !(await isOnDisk(top, file))) stale.push(file);
+        }
+        const update = async (how: string, files: readonly string[]) => {
+          for (let i = 0; i < files.length; i += 100) await mustGit(top, ["update-index", how, "--", ...files.slice(i, i + 100)], env);
+        };
+        await update("--force-remove", stale);
+        await update("--add", [...missing]);
+        tree = await writeTree();
+      }
+    }
+    return await use(tree, env);
+  } finally {
+    await fs.promises.rm(folder, { recursive: true, force: true });
+  }
+}
+
+/** A commit, on no branch, of everything in the worktree that git does not ignore or that is staged all the same. */
+function snapshotWorktree(dir: string, ...known: string[]): Promise<string> {
+  return withWorktreeTree(dir, known, async (tree, env) =>
+    (await mustGit(dir, [...JOIN_IDENTITY, "commit-tree", "-p", "HEAD", "-m", "agent-cast join snapshot", tree], env)).trim(),
+  );
+}
+
+async function namesBetween(dir: string, from: string, to: string, only?: "D"): Promise<string[]> {
+  const filter = only ? [`--diff-filter=${only}`] : [];
+  return parseNullDelimitedPaths(await mustGit(dir, ["diff-tree", "-r", "--no-renames", ...filter, "--name-only", "-z", from, to]));
+}
+
+/** Paths and folders of `tree` that differ only in case from another one, and did not in `base`. */
+async function caseClashes(dir: string, base: string, tree: string): Promise<string[]> {
+  const twins = async (rev: string) => {
+    const seen = new Map<string, Set<string>>();
+    const names = parseNullDelimitedPaths(await mustGit(dir, ["ls-tree", "-r", "--full-tree", "--name-only", "-z", rev]));
+    for (const file of names) {
+      const segments = file.split("/");
+      for (let i = 1; i <= segments.length; i++) {
+        const name = segments.slice(0, i).join("/");
+        const found = seen.get(name.toLowerCase());
+        if (found) found.add(name);
+        else seen.set(name.toLowerCase(), new Set([name]));
+      }
+    }
+    return [...seen.values()].filter((set) => set.size > 1).map((set) => [...set].sort().join(" and "));
+  };
+  const before = new Set(await twins(base));
+  return (await twins(tree)).filter((twin) => !before.has(twin));
+}
+
+/** Conflict markers of these commits, whatever `conflict-marker-size` says. */
+function hasMarkers(text: string, ...commits: string[]): boolean {
+  return new RegExp(`^(<+|>+) (${commits.join("|")})`, "m").test(text);
+}
+
+const JoinPlan = Schema.Struct({
+  ours: Schema.String,
+  theirs: Schema.String,
+  tree: Schema.String,
+  conflicts: Schema.Array(
+    Schema.Struct({
+      file: Schema.String,
+      markers: Schema.Boolean,
+      inMerged: Schema.Boolean,
+      inYours: Schema.Boolean,
+      /** Which side's version the merged tree holds, where git wrote no markers. */
+      holds: Schema.Literals(["merged", "yours", "neither", "none"]),
+    }),
+  ),
+  overlap: Schema.Array(Schema.String),
+  clashes: Schema.Array(Schema.String),
+});
+type JoinPlanT = typeof JoinPlan.Type;
+
+/** The id of the file in this commit or tree, or "" where it has none. */
+async function blobId(dir: string, rev: string, file: string): Promise<string> {
+  const found = await gitWithEnv(dir, ["rev-parse", "--verify", "--quiet", `${rev}:${file}`], process.env);
+  return found.ok ? found.stdout.trim() : "";
+}
+
+/** What merging the commit `theirs` into the commit `ours` would give. Writes nothing to any worktree. */
+async function planJoin(ourDir: string, ours: string, theirs: string): Promise<JoinPlanT> {
+  const base = (await mustGit(ourDir, ["merge-base", ours, theirs])).trim();
+  // Exit code 1 means a conflict and also bad input, so only the output counts.
+  const merged = await gitWithEnv(ourDir, ["merge-tree", "--write-tree", "-z", "--name-only", "--messages", ours, theirs], process.env);
+  const fields = merged.stdout.split("\0");
+  const tree = fields[0];
+  if (!OBJECT_ID.test(tree)) throw new Error(`git merge-tree failed in ${ourDir}: ${merged.stderr.trim()}`);
+  // The tree id, the conflicted paths, an empty field, then git's messages.
+  const conflicted = [...new Set(fields.slice(1, Math.max(1, fields.indexOf("", 1))))];
+  const conflicts = await Promise.all(
+    conflicted.map(async (file) => {
+      const blob = await gitWithEnv(ourDir, ["cat-file", "blob", `${tree}:${file}`], process.env);
+      const [held, other, yours] = await Promise.all([tree, ours, theirs].map((rev) => blobId(ourDir, rev, file)));
+      const holds: "merged" | "yours" | "neither" | "none" = !held ? "none" : held === other ? "merged" : held === yours ? "yours" : "neither";
+      return { file, markers: blob.ok && hasMarkers(blob.stdout, ours), inMerged: other !== "", inYours: yours !== "", holds };
+    }),
+  );
+  const changedByUs = new Set((await namesBetween(ourDir, base, ours)).map((file) => file.toLowerCase()));
+  const inConflict = new Set(conflicted.map((file) => file.toLowerCase()));
+  const overlap = (await namesBetween(ourDir, base, theirs)).filter(
+    (file) => changedByUs.has(file.toLowerCase()) && !inConflict.has(file.toLowerCase()),
+  );
+  return { ours, theirs, tree, conflicts, overlap, clashes: await caseClashes(ourDir, base, tree) };
+}
+
+/**
+ * Writes the merged tree into the worktree. Can run twice. A non-empty answer names what is not as `ours` left it:
+ * then nothing was written.
+ */
+async function applyJoin(dir: string, ours: string, tree: string): Promise<string[]> {
+  const before = (await mustGit(dir, ["rev-parse", `${ours}^{tree}`])).trim();
+  return withWorktreeTree(dir, [ours, tree], async (now, env) => {
+    if (now === tree) return []; // an earlier attempt of this step got this far
+    const pending = new Set(await namesBetween(dir, now, tree));
+    if (now !== before) {
+      // A write that was cut off leaves each path either as before or as in `tree`. Anything else is someone's edit.
+      // shortcut: a half-written single file counts as a foreign edit, finish it by hand
+      const written = await namesBetween(dir, before, now);
+      const foreign = written.filter((file) => pending.has(file));
+      if (foreign.length > 0) {
+        if (foreign.length === written.length) return foreign;
+        // Part of the join is there already: a refusal would leave it half done without saying so.
+        throw new Error(`The worktree ${dir} changed in between the two join steps, so the rest of the join was not written.`);
+      }
+    }
+    const dry = await gitWithEnv(dir, ["read-tree", "-m", "-u", "-n", now, tree], env);
+    if (!dry.ok) {
+      const named = [...dry.stderr.matchAll(/'([^']+)'/g)].map((match) => match[1]);
+      return named.length ? named : [...pending];
+    }
+    await mustGit(dir, ["read-tree", "-m", "-u", now, tree], env);
+    return [];
+  });
+}
+
+/** What one builder's stage works from. */
+type BuildUnit = {
+  suffix: string;
+  model: ResolvedModelsV9T["sonnet"];
+  threadTitle: string;
+  brief: string;
+  runId: string;
+  version: number;
+  payload: typeof PayloadV6.Type;
+  depth: Depth;
+  useWorktree: boolean;
+  worktreeBaseRef: string;
+  buildWorkspace: { type: "worktree"; baseRef: string; startFromOrigin: boolean } | { type: "root" };
+  buildEnv: string | undefined;
+  defaultEnv: string | undefined;
+  shortTitle: string;
+  maxConsults: number;
+  models: ResolvedModelsV9T;
+  castNote: () => string;
+  repoSnapshot: RepoSnapshotV5T;
+  approved: ApprovedChecksT;
+  plan: PlanT;
+  numberedPlan: PlanT;
+  verificationSummary: VerificationT;
+  workSkills: readonly string[];
+  reviewSkills: readonly string[];
+  planSkills: readonly string[];
+  pickSkills: (stage: SkillStageV5) => readonly string[];
+  opusThread: string;
+  reviewerOrder: readonly ReviewerId[];
+  reviewerModels: Record<ReviewerId, ResolvedModelsV9T["sonnet"]>;
+  plannedReviewRounds: number;
+  firstReviewers: readonly ReviewerId[];
+  outgrewAtPlanning: string | null;
+  runTags: string[];
+  /** Version 10: looks for files that change where the builder was not meant to change them. */
+  watch: ReturnType<typeof strayWatch> | null;
+  /** What the builder's checkout is called in that record. */
+  folderLabel: string;
+  stageName?: string;
+  /** Version 10 and a part's run tag a stop that says the workflow could not do its job, not how the job came out. */
+  tagTechnicalStops: boolean;
+  /** The user's `stop` ends this stage with a result instead of the run. */
+  endsOnStop: boolean;
+  /** After a split: a dead agent ends this stage with a result, so the other parts go on. Otherwise the run pauses. */
+  isolated: boolean;
+  /** Set in a part's own run: the commit it starts from, and its files. */
+  part?: { base: string; files: readonly string[] };
+  /** A turn that the parent takes on a thread: one brief, or only the question about a hand-in; no reviews. */
+  turn?: { thread: string; name?: string; returns?: unknown; handIn?: BuildT };
+  judge: (checks: ChecksT, build: BuildT) => JudgedT;
+  reviewBlock: (judged: JudgedT) => string[];
+};
+
+/**
+ * One builder from a turn of its thread to the end of its reviews, with its own state: consults, checks, the review
+ * and fix rounds, premise checks. Version 9 and a version 10 run without parts call it once; a part's child run
+ * calls it for that part. Builders that work at the same time each need their own step names (`suffix`).
+ */
+const buildAndReview = Effect.fn(function* (unit: BuildUnit) {
+  const { runId, version, payload, depth, useWorktree, worktreeBaseRef, buildWorkspace, buildEnv, defaultEnv } = unit;
+  const { shortTitle, maxConsults, models, castNote, repoSnapshot, approved, plan, numberedPlan, verificationSummary } = unit;
+  const { workSkills, reviewSkills, planSkills, pickSkills, opusThread, reviewerOrder, reviewerModels } = unit;
+  const { plannedReviewRounds, firstReviewers, outgrewAtPlanning } = unit;
+  let { runTags } = unit;
+  let neonOptionsUsed = 0;
+  const { watch, part, turn } = unit;
+  const buildSchema = part ? PartBuildResult : BuildStepResult;
+  // Where the user answers `stop`, the parent must go on with the other parts: the stage then ends with a result.
+  let gaveUp: string | null = null;
+  let died: { builder: boolean; reason: string } | null = null;
+  /** Null when the agent died and that ends this stage. `builder` says it was a turn of the builder itself. */
+  const call = Effect.fn(function* (name: string, options: object, builder: boolean) {
+    if (!unit.isolated) return yield* agent(name, options);
+    const tried = yield* agent.try(name, options);
+    if (tried.outcome === "done") return tried;
+    died = { builder, reason: `its agent ${name} failed: ${onOneLine(tried.reason)}` };
+    return null;
+  });
+  let partDir = "";
+  let reviewRounds = 0;
+  let review: ReviewV9T | undefined;
+  // The reviewers' own findings by rule, from the rounds done so far.
+  const raised = new Map<string, FindingV9T[]>();
+  const repeatedRules = new Set<string>();
+  let premiseChecks = 0;
+  let checks: ChecksT | undefined;
+  let covered = "";
+  let deliveredDir = "";
+  let reviewersObject = false;
+  // Said in the result when files changed under the last round.
+  let filesChanged: string | null = null;
+  let checkRetries = 0;
+  let weakenedTests = notScanned("No review round ran.");
+
+  const ended = (finalReview: ReviewV9T | null, finalChecks: ChecksT | null, notApprovedReason: string | null) => {
+    const judged = finalChecks ? unit.judge(finalChecks, build) : null;
+    return {
+      status: notApprovedReason === null ? "approved" : "not_approved",
+      finalReview: finalReview!,
+      finalChecks: finalChecks!,
+      notApprovedReason,
+      build,
+      workingDir: partDir || deliveredDir || build?.workingDir || "",
+      thread: sonnetThread,
+      covered,
+      waited: judged?.waited ?? [],
+      checksState: !finalChecks ? "not_run" : judged!.waited.length && !judged!.failing ? "waits_for_merge" : finalChecks.state,
+      consultsUsed,
+      reviewRounds,
+      checkRetries,
+      weakenedTests,
+      repeatedRules: [...repeatedRules],
+      premiseChecks,
+      outgrewSmall,
+      neonOptionsUsed,
+      runTags,
+    };
+  };
+  /** The stage ends before its last review says so: a part that failed, or a builder the user stopped. */
+  const unfinished = (status: "not_approved" | "failed", reason: string) => ({
+    ...ended(review ?? null, checks ?? null, reason),
+    status: status as string,
+  });
+  const notStarted = (reason: string) => ({
+    status: "failed",
+    finalReview: null as unknown as ReviewV9T,
+    finalChecks: null as unknown as ChecksT,
+    notApprovedReason: reason as string | null,
+    build: null as unknown as BuildT,
+    workingDir: "",
+    thread: "",
+    covered: "",
+    waited: [] as WaitedT[],
+    checksState: "not_run",
+    consultsUsed,
+    reviewRounds,
+    checkRetries,
+    weakenedTests,
+    repeatedRules: [] as string[],
+    premiseChecks,
+    outgrewSmall,
+    neonOptionsUsed,
+    runTags,
+    firstValue: undefined as unknown,
+  });
+  /** A builder that could not work makes a failed part, which is started again; any other dead agent does not. */
+  const halted = () => {
+    if (!died) return unfinished("not_approved", `the user answered stop: the builder is blocked: ${gaveUp}`);
+    return unfinished(died.builder ? "failed" : "not_approved", died.builder ? died.reason : `technical stop: ${died.reason}`);
+  };
+  const named = (name: string) => `${name}${unit.suffix}`;
+  let maxReviewRounds = plannedReviewRounds;
+  let reviewers = firstReviewers;
+  let outgrewSmall = outgrewAtPlanning;
+  let consultsUsed = 0;
+  let blockedCount = 0;
+  // Every file a hand-in names, for where the checkout cannot be counted.
+  const reportedFiles = new Set<string>();
+  const noteReported = () => build.changedFiles.forEach((file) => reportedFiles.add(file));
+
+  // In the project folder, what is changed now is not the builder's work, unless the builder changes it again.
+  const changedBefore =
+    !turn && depth === "small" && !useWorktree && !buildEnv && repoSnapshot.isGitRepo
+      ? yield* step(
+          named("files-before-build"),
+          { returns: Schema.NullOr(FilesSince) },
+          Effect.promise(() => filesChangedSince(repoSnapshot.targetDir, repoSnapshot.headSha)),
+        )
+      : null;
+
+  const stageName = unit.stageName ?? "build";
+  let sofar = stageName;
+  const lookAtProject = Effect.fn(function* (label: string, during: string | null) {
+    if (!watch || !useWorktree) return [] as string[];
+    return yield* watch(named(`stray-project-${label}`), "project folder", during, async () => repoSnapshot.targetDir);
+  });
+  /** Both folders that an adviser can reach while the builder waits. What changed meanwhile comes back. */
+  const lookAround = Effect.fn(function* (label: string, during: string | null) {
+    const waited: StrayT[] = [];
+    if (!watch) return waited;
+    const own = useWorktree ? unit.folderLabel : "project folder";
+    const inCheckout = yield* watch(named(`stray-${label}`), own, during, async () => (await trustedCheckout()).targetDir);
+    if (during && inCheckout.length) waited.push({ during, folder: own, files: inCheckout });
+    const inProject = yield* lookAtProject(label, during ?? sofar);
+    if (during && inProject.length) waited.push({ during, folder: "project folder", files: inProject });
+    return waited;
+  });
+  if (!turn) yield* lookAtProject("before-build", null);
+
+  const startOptions = () => ({
+    project: payload.project,
+    model: unit.model,
+    workspace: buildWorkspace,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    ...(buildEnv ? { environment: buildEnv } : {}),
+    title: unit.threadTitle,
+    brief: unit.brief,
+    returns: buildSchema,
+    timeout: "2 hours",
+  });
+
+  let sonnetThread = "";
+  let build!: BuildT;
+  let firstValue: unknown;
+  if (turn) {
+    // A later turn of a builder whose stage has ended: one turn, or only the question about a hand-in.
+    sonnetThread = turn.thread;
+    if (turn.handIn) {
+      build = turn.handIn;
+    } else {
+      const turnStep = yield* withinSub(
+        unit.model,
+        call(named(turn.name!), { thread: turn.thread, brief: unit.brief, returns: turn.returns, timeout: "2 hours" }, true),
+      );
+      if (!turnStep) return { ...halted(), firstValue, gaveUp, died };
+      build = turnStep.value;
+      firstValue = turnStep.value;
+    }
+  } else if (part) {
+    // A part that cannot start is data: the parent starts it once more, and the other parts go on.
+    const attempt = yield* withinSub(unit.model, agent.try(named("build-start"), startOptions()));
+    if (attempt.outcome !== "done") return notStarted(`its agent failed: ${onOneLine(attempt.reason)}`);
+    sonnetThread = attempt.thread;
+    build = attempt.value;
+  } else {
+    const buildStep = yield* withinSub(unit.model, agent(named("build-start"), startOptions()));
+    sonnetThread = buildStep.thread;
+    build = buildStep.value;
+  }
+
+  const trustedCheckout = () =>
+    resolveTrustedCheckoutDir({
+      projectRef: payload.project,
+      useWorktree,
+      sonnetThread,
+      reportedWorkingDir: build.workingDir,
+    });
+
+  const captureCheckoutSnapshotV9 = (stepName: string, heading: string, phaseLabel: string) =>
+    step(
+      stepName,
+      { returns: RepoSnapshotV5 },
+      Effect.promise(async () => {
+        if (buildEnv) {
+          const req: SnapshotRequest = {
+            targetDir: build.workingDir.trim(),
+            heading,
+            includeRepoOverview: false,
+            t3Metadata: `run=${runId}, version=v${version}, ${phaseLabel}, env=${buildEnv}, workspace=${useWorktree ? "worktree" : "root"}${castNote()}`,
+            maxDigestChars: MAX_REVIEW_DIGEST_CHARS,
+            checkoutVerified: false,
+            warning: `Remote linked environment (${buildEnv}) active; inspect ${build.workingDir} on that environment.`,
+          };
+          const empty = createEmptySnapshotData(req, repoSnapshot.codeModeScript);
+          return {
+            ...empty,
+            digest: formatSnapshotDigest(empty, req.heading, req.maxDigestChars),
+            skillsRoot: repoSnapshot.skillsRoot,
+            availableSkills: repoSnapshot.availableSkills,
+          };
+        }
+        const trusted = await trustedCheckout();
+        const pinnedBaseSha = part ? part.base : useWorktree
+          ? repoSnapshot.baseRefSha || repoSnapshot.headSha || undefined
+          : repoSnapshot.headSha || undefined;
+        const snap = await collectRepoSnapshot({
+          targetDir: trusted.targetDir,
+          heading,
+          includeRepoOverview: false,
+          t3Metadata: `run=${runId}, version=v${version}, ${phaseLabel}, workspace=${useWorktree ? "worktree" : "root"}${castNote()}`,
+          maxDigestChars: MAX_REVIEW_DIGEST_CHARS,
+          checkoutVerified: trusted.checkoutVerified,
+          baseSha: pinnedBaseSha,
+          baseRef: useWorktree && !part ? worktreeBaseRef : undefined,
+          warning: trusted.warning,
+        });
+        return {
+          ...snap,
+          skillsRoot: repoSnapshot.skillsRoot,
+          availableSkills: repoSnapshot.availableSkills,
+        };
+      }),
+    );
+
+  const resolveConsultLoopV9 = Effect.fn(function* (phaseTag: string, fallbackSnapshot?: RepoSnapshotV5T) {
+    let latestSnapshot = fallbackSnapshot ?? repoSnapshot;
+    noteReported();
+    // Every hand-in passes here, and only "done" gets out: a question that stays open counts as blocked.
+    while (!isDone(build)) {
+      while (build.status === "consult_opus" && consultsUsed < maxConsults) {
+        consultsUsed += 1;
+        const remaining = maxConsults - consultsUsed;
+
+        const consultSnapshot = yield* captureCheckoutSnapshotV9(
+          named(`consult-snapshot-${consultsUsed}`),
+          "Pre-Fetched Mid-Build Diff Snapshot",
+          `consult=${consultsUsed}`,
+        );
+        latestSnapshot = consultSnapshot;
+        yield* lookAround(`consult-${consultsUsed}-before`, null);
+
+        let neonConsultOptions: NeonOptionsT | undefined;
+        if (models.neonOptions) {
+          const neonConsultAttempt = yield* withinSub(
+            models.neonOptions,
+            agent.try(named(`consult-neon-${consultsUsed}`), {
+              project: payload.project,
+              model: models.neonOptions,
+              workspace: { type: "root" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              ...(defaultEnv ? { environment: defaultEnv } : {}),
+              title: `${models.neonOptions.model} Options for Consult #${consultsUsed}: ${shortTitle}`,
+              brief: buildNeonConsultOptionsBriefV5(build, consultsUsed, pickSkills("options"), consultSnapshot),
+              returns: NeonOptionsResult,
+              timeout: "20 minutes",
+            }),
+          );
+          if (neonConsultAttempt.outcome === "done") {
+            neonConsultOptions = neonConsultAttempt.value;
+            neonOptionsUsed += 1;
+          }
+        }
+
+        const consultStep = yield* withinSub(
+          models.opus,
+          call(named(`consult-opus-${consultsUsed}`), {
+            thread: opusThread,
+            brief: buildOpusConsultWithNeonBriefV5(
+              build,
+              neonConsultOptions,
+              consultsUsed,
+              remaining,
+              planSkills,
+              consultSnapshot,
+            ),
+            returns: OpusConsultResult,
+            timeout: "30 minutes",
+          }, false),
+        );
+        if (!consultStep) return;
+
+        const waited = yield* lookAround(`consult-${consultsUsed}-after`, `consult ${consultsUsed}`);
+
+        const resumeStep = yield* withinSub(
+          unit.model,
+          call(named(`build-resume-${consultsUsed}`), {
+            thread: sonnetThread,
+            brief: [
+              buildSonnetResumeBrief(consultStep.value, remaining, consultSnapshot),
+              ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
+              ...formatWaited(waited),
+            ].join("\n"),
+            returns: buildSchema,
+            timeout: "2 hours",
+          }, true),
+        );
+        if (!resumeStep) return;
+        build = resumeStep.value;
+      }
+
+      if (build.status === "consult_opus") {
+        const finalizeBrief = [
+          "Opus consultation budget is exhausted. If you can make a safe, clean choice yourself, finish all edits and verification checks, and submit `status: \"done\"`.",
+          BLOCKED_RULE,
+          ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
+          ...formatSnapshotBlock(latestSnapshot),
+        ].join("\n");
+        const finalizeStep = yield* withinSub(
+          unit.model,
+          call(named(`build-finalize-${phaseTag}${blockedCount > 0 ? `-${blockedCount}` : ""}`), {
+            thread: sonnetThread,
+            brief: finalizeBrief,
+            returns: buildSchema,
+            timeout: "1 hour",
+          }, true),
+        );
+        if (!finalizeStep) return;
+        build = finalizeStep.value;
+      }
+
+      if (!isDone(build)) {
+        blockedCount += 1;
+        const reason = build.blockedReason?.trim() || build.consultQuestion?.trim() || build.summary;
+        const decision = yield* ask(named(`build-blocked-${blockedCount}`), {
+          kind: "escalation",
+          title: `The builder is blocked: ${truncateText(reason, MAX_ASK_TITLE_CHARS).text}`,
+          choices: ["continue", "stop"],
+          data: { reason, buildSummary: build.summary, workingDir: build.workingDir, changedFiles: build.changedFiles },
+          timeout: "2 days",
+        });
+        if (Option.isNone(decision) || decision.value.choice !== "continue") {
+          if (unit.endsOnStop) {
+            gaveUp = reason;
+            return;
+          }
+          return yield* stop(`stopped: the builder is blocked: ${reason}`);
+        }
+        const unblockStep = yield* withinSub(
+          unit.model,
+          call(named(`build-unblock-${blockedCount}`), {
+            thread: sonnetThread,
+            brief: buildSonnetUnblockBrief(decision.value.reason, reason),
+            returns: buildSchema,
+            timeout: "2 hours",
+          }, true),
+        );
+        if (!unblockStep) return;
+        build = unblockStep.value;
+      }
+    }
+    noteReported();
+  });
+
+  yield* resolveConsultLoopV9("initial");
+  yield* lookAtProject("after-build", stageName);
+  if (turn) return { ...(died ? halted() : unfinished("not_approved", "")), firstValue, gaveUp, died };
+  if (part) {
+    // T3's record of the worktree, and whether the work is there and nowhere it must not be.
+    const checked = yield* step(
+      named("part-check"),
+      { returns: PartCheck },
+      Effect.promise(async () => checkPartWork(await trustedCheckout(), payload.project, part, build, watch?.found ?? [])),
+    );
+    partDir = checked.dir;
+    if (gaveUp === null && !died && checked.problem) return unfinished("failed", checked.problem);
+  }
+  if (gaveUp !== null || died) return halted();
+
+  // ── Stage 3: Checks, Codex Sol Review (plus Neon on "large" or a grown job) & Bounded Fix Loop ─
+
+  const reviewThreads: Partial<Record<ReviewerId, typeof opusThread>> = {};
+  const reviewEnv = buildEnv;
+
+  const runChecksV9 = (stepName: string) =>
+    step(
+      stepName,
+      { returns: ChecksResult },
+      Effect.promise(async (): Promise<ChecksT> => {
+        const notRun = (reason: string): ChecksT => ({
+          state: "not_run",
+          reason,
+          workingDir: "",
+          commit: "",
+          filesHash: "",
+          runs: [],
+        });
+        if (buildEnv) return notRun(`The build is in the linked environment ${buildEnv}. Checks only run on this machine.`);
+        if (approved.commands.length === 0) return notRun(whyNoneApproved(approved, plan.verificationCommands));
+        if (!repoSnapshot.isGitRepo) {
+          return notRun("The project is not in a git repository, so the workflow cannot tell which files a check covered.");
+        }
+        const trusted = await trustedCheckout();
+        if (!trusted.checkoutVerified) {
+          return notRun(`The builder's checkout could not be verified, so nothing was run in it. ${trusted.warning ?? ""}`.trim());
+        }
+        const result = await runApprovedChecks(approved.commands, trusted.targetDir, approved.projectDir);
+        return { ...result, reason: onOneLine(result.reason) };
+      }),
+    );
+
+  const checksCouldNotRun = (result: ChecksT) => result.state === "not_run" && approved.commands.length > 0;
+
+  const countChangedV9 = (round: number, snapshot: RepoSnapshotV5T) =>
+    step(
+      named(`changed-files-${round}`),
+      { returns: Schema.NullOr(Schema.Number) },
+      Effect.promise(async () => {
+        const readable = !buildEnv && snapshot.checkoutVerified && snapshot.dirExists && snapshot.isGitRepo;
+        if (!readable || (!useWorktree && changedBefore === null)) return null;
+        const now = await filesChangedSince(snapshot.targetDir, snapshot.diffBase);
+        return now && countDifferences(changedBefore ?? [], now);
+      }),
+    );
+
+  const scanV9 = (round: number, snapshot: RepoSnapshotV5T) =>
+    step(
+      named(`weakened-tests-${round}`),
+      { returns: WeakenedTests },
+      Effect.promise(async (): Promise<WeakenedTestsT> => {
+        if (buildEnv) return notScanned(`The build is in the linked environment ${buildEnv}.`);
+        if (!snapshot.checkoutVerified || !snapshot.dirExists) return notScanned("The builder's checkout could not be verified.");
+        if (!snapshot.isGitRepo) return notScanned("The project is not in a git repository.");
+        if (!snapshot.diffBase) return notScanned("There is no commit to compare with.");
+        // Only advice, so a failure is a result: a failed step would pause the run.
+        try {
+          return await scanWeakenedTests(snapshot.targetDir, snapshot.diffBase);
+        } catch (error) {
+          return notScanned(error instanceof Error ? error.message : String(error));
+        }
+      }),
+    );
+
+  const runReviewV9 = (reviewer: ReviewerId, round: number, reviewSnapshot: RepoSnapshotV5T, checks: ChecksT, judged: JudgedT) => {
+    const model = reviewerModels[reviewer];
+    const thread = reviewThreads[reviewer];
+    const name = named(`review-${reviewer}-${round}`);
+    const skillsBlock = formatAttachedSkillsBlock(reviewSkills, repoSnapshot.skillsRoot);
+    return withinSub(
+      model,
+      thread !== undefined
+        ? call(name, {
+            thread,
+            brief: [
+              buildReReviewBrief(build, checks, round, useWorktree, reviewSnapshot),
+              ...unit.reviewBlock(judged),
+              ...findingRulesBlock([...raised.keys()]),
+              ...formatWeakenedTests(weakenedTests),
+              ...skillsBlock,
+            ].join("\n"),
+            returns: CodeReviewResultV9,
+            timeout: "45 minutes",
+          }, false)
+        : call(name, {
+            project: payload.project,
+            model,
+            workspace: { type: "root" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            ...(reviewEnv ? { environment: reviewEnv } : {}),
+            title: `${model.model} Review #${round}: ${shortTitle}`,
+            brief: [
+              buildReviewBrief(model.model, payload.task, numberedPlan, build, checks, round, useWorktree, reviewSnapshot),
+              ...unit.reviewBlock(judged),
+              ...findingRulesBlock([...raised.keys()]),
+              ...formatWeakenedTests(weakenedTests),
+              ...skillsBlock,
+            ].join("\n"),
+            returns: CodeReviewResultV9,
+            timeout: "45 minutes",
+          }, false),
+    );
+  };
+
+
+  for (let round = 1; round <= maxReviewRounds; round++) {
+    reviewRounds = round;
+
+    sofar = `review round ${round}`;
+    let roundChecks = yield* runChecksV9(named(`checks-${round}`));
+    let judged = unit.judge(roundChecks, build);
+    while (judged.failing && checkRetries < MAX_CHECK_RETRIES) {
+      checkRetries += 1;
+      const retryStep = yield* withinSub(
+        unit.model,
+        call(named(`build-check-fix-${checkRetries}`), {
+          thread: sonnetThread,
+          brief: [
+            buildCheckFixBriefV9(roundChecks, maxConsults - consultsUsed),
+            ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
+            ...formatJudged(judged),
+          ].join("\n"),
+          returns: buildSchema,
+          timeout: "2 hours",
+        }, true),
+      );
+      if (!retryStep) return halted();
+      build = retryStep.value;
+      sofar = `check fix ${checkRetries}`;
+      yield* resolveConsultLoopV9(`check-fix-${checkRetries}`);
+      yield* lookAtProject(`after-check-fix-${checkRetries}`, sofar);
+      if (gaveUp !== null || died) return halted();
+      roundChecks = yield* runChecksV9(named(`checks-${round}-retry-${checkRetries}`));
+      judged = unit.judge(roundChecks, build);
+    }
+
+    // Before the snapshot that the reviewers get: a file that changes after this one was not reviewed.
+    const reviewed = yield* step(
+      named(`files-before-review-${round}`),
+      { returns: Schema.NullOr(Schema.Struct({ dir: Schema.String, state: StoredFiles })) },
+      Effect.promise(async () => {
+        if (buildEnv) return null;
+        const trusted = await trustedCheckout();
+        const dir = roundChecks.filesHash ? roundChecks.workingDir : trusted.checkoutVerified ? trusted.targetDir : "";
+        const state = dir ? await storeFilesInGit(dir) : null;
+        return state && { dir, state };
+      }),
+    );
+
+    // A part also keeps the commit of what its reviewers see: this, and nothing later, is what may be merged.
+    const reviewedCommit =
+      part && reviewed
+        ? yield* step(named(`reviewed-commit-${round}`), { returns: Schema.String }, Effect.promise(() => snapshotWorktree(reviewed.dir)))
+        : "";
+
+    const reviewSnapshot = yield* captureCheckoutSnapshotV9(
+      named(`review-snapshot-${round}`),
+      "Pre-Fetched Review Diff Snapshot",
+      `reviewRound=${round}`,
+    );
+
+    deliveredDir = reviewSnapshot.targetDir;
+
+    // A small job that grew gets the second reviewer and the review settings of a large one, once.
+    if (depth === "small" && outgrewSmall === null) {
+      const counted = yield* countChangedV9(round, reviewSnapshot);
+      const size = counted ?? reportedFiles.size;
+      if (size > SMALL_MAX_FILES) {
+        const how =
+          counted === null
+            ? `the builder reported ${size} changed files (the checkout could not be counted here)`
+            : `${size} files changed`;
+        maxReviewRounds = clamp(payload.maxReviewRounds ?? DEPTH_DEFAULTS.large.reviewRounds, 1, 5);
+        let added = "A second reviewer and the review settings of a large job were added.";
+        if (models.neonReviewerError) {
+          // The work is built: go on with one reviewer rather than lose it.
+          added = `The second reviewer could not be added: ${models.neonReviewerError}. The review rounds of a large job apply.`;
+          runTags = [...runTags, "no-second-reviewer"];
+        } else {
+          reviewers = reviewerOrder.slice(0, DEPTH_DEFAULTS.large.reviewerCount);
+          runTags = [...runTags, ...reviewers.filter((reviewer) => !runTags.includes(reviewer))];
+        }
+        outgrewSmall = `Before review, ${how}, more than ${SMALL_MAX_FILES}. ${added}`;
+        yield* tags(runTags);
+      }
+    }
+
+    weakenedTests = yield* scanV9(round, reviewSnapshot);
+
+    const steps = yield* Effect.all(
+      reviewers.map((reviewer) => runReviewV9(reviewer, round, reviewSnapshot, roundChecks, judged)),
+      { concurrency: reviewers.length },
+    );
+    yield* lookAtProject(`after-review-${round}`, `review round ${round}`);
+    if (died) return halted();
+    steps.forEach((stepResult, i) => {
+      reviewThreads[reviewers[i]] = stepResult.thread;
+    });
+
+    checks = roundChecks;
+    covered = reviewedCommit;
+    filesChanged = null;
+    let unreviewed = "";
+    if (reviewed) {
+      const after = yield* step(
+        named(`files-after-review-${round}`),
+        { returns: Schema.Struct({ names: Schema.Array(Schema.String), sinceChecks: Schema.Boolean }) },
+        Effect.promise(async () => {
+          const now = await checkoutFiles(reviewed.dir);
+          return {
+            names: await namesChanged(reviewed.dir, reviewed.state, now),
+            sinceChecks: roundChecks.filesHash !== "" && filesHash(now) !== roundChecks.filesHash,
+          };
+        }),
+      );
+      if (after.names.length > 0 || after.sinceChecks) {
+        const sentence = roundChecks.filesHash
+          ? "Files changed after the checks ran, so the checks and the review do not cover what is there now."
+          : "Files changed during the review, so the review does not cover what is there now.";
+        const names = nameFiles(after.names);
+        unreviewed = `${sentence} ${names ? `Changed: ${names}` : "Which files is not known."}`;
+        const when = roundChecks.filesHash ? "after the checks ran" : "during the review";
+        filesChanged = `files changed ${when}${names ? ` (${names})` : ""}`;
+        // The state of the checks stays what it was: they did not fail because of this.
+        if (roundChecks.filesHash) {
+          checks = { ...roundChecks, reason: [roundChecks.reason, unreviewed].filter(Boolean).join(" ") };
+        }
+      }
+    }
+    // mergeReviews keeps every field of a finding.
+    const merged = mergeReviews(
+      steps.map((stepResult, i) => ({ label: reviewerModels[reviewers[i]].model, review: stepResult.value })),
+    ) as ReviewV9T;
+    reviewersObject = merged.verdict !== "approved";
+    review = applyChecksV9(merged, judged.checks);
+    if (reviewed && unreviewed) {
+      const findings = [filesChangedFinding(reviewed.dir, unreviewed), ...review.findings];
+      review = { ...review, verdict: "changes_requested", findings };
+    }
+
+    const found = byRule(merged.findings);
+    const repeated = [...found.keys()].filter((rule) => raised.has(rule));
+    for (const [rule, findings] of found) raised.set(rule, [...(raised.get(rule) ?? []), ...findings]);
+    for (const rule of repeated) repeatedRules.add(rule);
+
+    if (review.verdict === "approved") {
+      // Another round cannot make them run.
+      if (checksCouldNotRun(checks)) break;
+      return ended(review, checks, null);
+    }
+
+    if (round < maxReviewRounds) {
+      let premise: PremiseT | undefined;
+      let waited: StrayT[] = [];
+      // The lead's thread is in `defaultEnv`: from there it cannot read a build that is elsewhere.
+      if (repeated.length > 0 && buildEnv === defaultEnv) {
+        premiseChecks += 1;
+        yield* lookAround(`premise-${round}-before`, null);
+        const premiseStep = yield* withinSub(
+          models.opus,
+          call(named(`premise-opus-${round}`), {
+            thread: opusThread,
+            brief: buildPremiseBriefV9(
+              repeated,
+              repeated.flatMap((rule) => raised.get(rule) ?? []),
+              numberedPlan.acceptanceCriteria,
+              build,
+              useWorktree,
+              reviewSnapshot,
+            ),
+            returns: PremiseResult,
+            timeout: "30 minutes",
+          }, false),
+        );
+        if (!premiseStep) return halted();
+        premise = premiseStep.value;
+        waited = yield* lookAround(`premise-${round}-after`, `premise check ${round}`);
+      }
+      const fixStep = yield* withinSub(
+        unit.model,
+        call(named(`build-fix-${round}`), {
+          thread: sonnetThread,
+          brief: [
+            buildFixBriefV9(review, checks, round, maxConsults - consultsUsed, premise, reviewSnapshot),
+            ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
+            ...formatJudged(judged),
+            ...formatWaited(waited),
+          ].join("\n"),
+          returns: buildSchema,
+          timeout: "2 hours",
+        }, true),
+      );
+      if (!fixStep) return halted();
+      build = fixStep.value;
+      sofar = `fix round ${round}`;
+      yield* resolveConsultLoopV9(`fix-${round}`, reviewSnapshot);
+      yield* lookAtProject(`after-fix-${round}`, sofar);
+      if (gaveUp !== null || died) return halted();
+    }
+  }
+
+  if (review === undefined || checks === undefined) {
+    if (unit.tagTechnicalStops) yield* tags([...runTags, TECHNICAL_STOP]);
+    return yield* stop("code review did not run");
+  }
+
+  const unmet = [
+    unit.judge(checks, build).failing ? "the approved checks do not pass" : "",
+    checksCouldNotRun(checks) ? "the approved checks could not run" : "",
+    filesChanged ?? "",
+    reviewersObject ? "reviewers still request changes" : "",
+  ].filter(Boolean);
+  return ended(review, checks, `${unmet.join(" and ")} after ${reviewRounds} round(s)`);
+});
+
+// ── Version 10: a file that changes where the builder was not meant to change it ──
+
+const StrayChange = Schema.Struct({ during: Schema.String, folder: Schema.String, files: Schema.Array(Schema.String) });
+type StrayT = typeof StrayChange.Type;
+const StrayLook = Schema.Struct({ dir: Schema.String, state: Schema.NullOr(StoredFiles), files: Schema.Array(Schema.String) });
+
+/**
+ * Each look stores what a folder holds and records in `found` what changed since the last one, under the stage named.
+ * With `during` null it only stores. Reads only: nothing is ever undone, because the edit can be the user's own.
+ */
+function strayWatch(found: StrayT[]) {
+  const last = new Map<string, StoredFilesT>();
+  const look = Effect.fn(function* (stepName: string, folder: string, during: string | null, where: () => Promise<string>) {
+    const seen = yield* step(
+      stepName,
+      { returns: StrayLook },
+      Effect.promise(async () => {
+        const dir = await where();
+        const state = dir ? await storeFilesInGit(dir) : null;
+        const before = last.get(dir);
+        const files = during && before && state ? await namesChanged(dir, before, asCheckoutFiles(state)) : [];
+        return { dir, state, files };
+      }),
+    );
+    if (seen.state) last.set(seen.dir, seen.state);
+    if (during && seen.files.length > 0) found.push({ during, folder, files: seen.files });
+    return seen.files;
+  });
+  return Object.assign(look, { found });
+}
+
+function asCheckoutFiles(stored: StoredFilesT): CheckoutFiles {
+  return { commit: stored.commit, files: new Map(stored.files.map(({ name, id }) => [name, id])) };
+}
+
+/** For the builder, after it waited for an adviser. */
+function formatWaited(waited: readonly StrayT[]): string[] {
+  if (waited.length === 0) return [];
+  return [
+    "",
+    "These files changed while you waited, by an adviser or someone else, not by you:",
+    ...waited.map((change) => `- ${change.folder}: ${nameFiles(change.files)}`),
+    "Look at them and keep what belongs to the task. Do not delete or revert a change that you did not make, and say in `summary` that it is there.",
+  ];
+}
+
+/** For the reviewers. */
+function formatStray(found: readonly StrayT[]): string[] {
+  if (found.length === 0) return [];
+  return [
+    "",
+    "Files that changed where the builder was not meant to change them (names only; nothing was undone):",
+    ...found.map((change) => `- ${change.during}, ${change.folder}: ${nameFiles(change.files)}`),
+  ];
+}
+
+// ── Version 10: one part ───────────────────────────────────────────────────────
+
+const Waited = Schema.Struct({ command: Schema.String, part: Schema.String, reason: Schema.String });
+type WaitedT = typeof Waited.Type;
+const PartBuildResult = Schema.Struct({ ...BuildStepResult.fields, waitsForMerge: Schema.Array(Waited) });
+
+/** What the approved checks mean for one builder. `held` are the failed runs that wait for another part. */
+type JudgedT = { failing: boolean; checks: ChecksT; waited: WaitedT[]; held: CheckRunT[]; ignored: WaitedT[] };
+
+const judgeWhole = (checks: ChecksT): JudgedT => ({ failing: checks.state === "failed", checks, waited: [], held: [], ignored: [] });
+
+/** A command that ran, failed, and that the hand-in says waits for another part is not failing yet. */
+function judgePart(checks: ChecksT, build: BuildT, partId: string, partIds: readonly string[], approved: readonly string[]): JudgedT {
+  const listed = new Map<string, WaitedT>();
+  const ignored: WaitedT[] = [];
+  for (const entry of (build as typeof PartBuildResult.Type).waitsForMerge ?? []) {
+    if (approved.includes(entry.command) && entry.part !== partId && partIds.includes(entry.part)) listed.set(entry.command, entry);
+    else ignored.push(entry);
+  }
+  const waits = (run: CheckRunT) => !run.passed && run.exitCode !== null && listed.has(run.command);
+  const held = checks.state === "failed" ? checks.runs.filter(waits) : [];
+  const rest = checks.runs.filter((run) => !held.includes(run));
+  const failing = checks.state === "failed" && (checks.reason !== "" || rest.some((run) => !run.passed));
+  return {
+    failing,
+    // For the findings only: what is reported as the state of the checks is never "passed" for a command that waits.
+    checks: { ...checks, runs: rest, state: checks.state === "failed" && !failing ? "passed" : checks.state },
+    waited: held.map((run) => listed.get(run.command)!),
+    held,
+    ignored,
+  };
+}
+
+const waitedLine = (entry: WaitedT) => `- ${onOneLine(entry.command)}: waits for part ${onOneLine(entry.part)}: ${onOneLine(entry.reason)}`;
+
+/** For the builder, before it fixes. */
+function formatJudged(judged: JudgedT): string[] {
+  return [
+    ...(judged.waited.length
+      ? ["", "These failed commands wait for the merge, because another part is missing here. Leave them:", ...judged.waited.map(waitedLine)]
+      : []),
+    ...(judged.ignored.length
+      ? ["", "Ignored in `waitsForMerge` (the command must be an approved one exactly, the part another part's id):", ...judged.ignored.map(waitedLine)]
+      : []),
+  ];
+}
+
+const partBlockLines = (parts: readonly PartT[]) => parts.flatMap((part) => [partLine(part), `  ${part.instructions}`]);
+
+function buildPartStartBlock(part: PartT, others: readonly PartT[]): string[] {
+  return [
+    `IMPORTANT: you build one part of a larger job, part ${onOneLine(part.id)}. Other builders build the other parts, each in a git worktree of its own. Where this block and the rules below differ, this block wins.`,
+    "Build only this part:",
+    ...partBlockLines([part]),
+    "These parts are built by others. Do not build them and do not edit their files:",
+    ...others.map(partLine),
+    "- Work only in the folder you start in, which is your own git worktree: never cd to, edit or run anything in the project folder or another worktree, even though the snapshot below names the project folder (it is only information).",
+    '- If you need a file of another part, do not edit it: hand in `status: "blocked"` or `status: "consult_opus"`, or say it in `summary`.',
+    "- Do not commit.",
+    "- The plan's verification commands are for the whole job. All commands approved by the user run in your worktree after you hand in. One that cannot pass until another part is merged: list it in `waitsForMerge` with the `command` exactly as written below, that part's id as `part`, and the `reason`. Everything else must pass. Give `waitsForMerge: []` when there is none.",
+  ];
+}
+
+const partEndLine = (part: PartT) =>
+  `Remember: build part ${onOneLine(part.id)} only; your files: ${nameFiles(part.files)}. Work only in your own git worktree.`;
+
+/** What the reviewers of one part get on top of the usual brief. */
+function buildPartReviewBlock(part: PartT, plan: PlanV10T, judged: JudgedT): string[] {
+  const others = plan.parts.filter((other) => other.id !== part.id);
+  return [
+    "",
+    `This is part ${onOneLine(part.id)} of a larger job, built in a worktree of its own. Judge only this part's diff against this part's task and criteria above. Your job is to prove it wrong: look for what is broken or missing, try inputs, edge cases, callers and failure paths, and check every criterion against the code. Do not look for reasons to approve. Approve only when you could not break it, and say in \`summary\` what you tried. What other parts deliver is not missing here; but report when this part cannot work with what the plan says the others deliver.`,
+    "The other parts:",
+    ...others.map(partLine),
+    "The whole plan, for orientation:",
+    plan.planMarkdown,
+    // Not their output: it can hold secrets, and a reviewer is another provider (see `formatChecks`).
+    ...(judged.held.length
+      ? [
+          "",
+          "These commands failed and wait for the merge. They have NOT passed. Judge the builder's reason from the code: if the missing part is not really the cause, that is a finding:",
+          ...judged.waited.map((entry, i) => `${waitedLine(entry)} (exit code ${judged.held[i].exitCode})`),
+        ]
+      : []),
+    ...(judged.ignored.length
+      ? ["", "The builder listed these as waiting for the merge; that was ignored:", ...judged.ignored.map(waitedLine)]
+      : []),
+  ];
+}
+
+/** Whether one of the declared paths is this file or a folder that holds it. */
+function isDeclared(file: string, declared: readonly string[]): boolean {
+  const name = file.toLowerCase();
+  return declared.filter((d) => d.trim()).map(declaredPath).some((d) => d === "" || name === d || name.startsWith(`${d}/`));
+}
+
+/** A path an agent reported, relative to `root` with `/`: absolute ones, Git Bash `/c/...` and backslashes too. */
+function relativeName(root: string, file: string): string {
+  let name = file.trim().replace(/\\/g, "/");
+  if (process.platform === "win32") name = name.replace(/^\/([a-z])(?=\/)/i, "$1:");
+  if (path.isAbsolute(name)) {
+    const real = path.join(realFolder(path.dirname(name)), path.basename(name));
+    name = path.relative(realFolder(root), real).replace(/\\/g, "/");
+  }
+  return name.replace(/^(\.\/)+/, "");
+}
+
+const foldName = (name: string) => (process.platform === "win32" ? name.toLowerCase() : name);
+
+const PartCheck = Schema.Struct({ dir: Schema.String, problem: Schema.NullOr(Schema.String) });
+
+/** Whether the work of a part is where T3 says its thread works, and nowhere it must not be. */
+async function checkPartWork(
+  trusted: { targetDir: string; checkoutVerified: boolean; warning: string | null },
+  projectRef: string,
+  part: { base: string; files: readonly string[] },
+  build: BuildT,
+  found: readonly StrayT[],
+): Promise<typeof PartCheck.Type> {
+  const dir = trusted.targetDir;
+  if (!trusted.checkoutVerified || !dir) {
+    return { dir: "", problem: `its worktree could not be verified: ${onOneLine(trusted.warning ?? "")}` };
+  }
+  const projectDir = resolveProjectCheckoutDir(projectRef);
+  const top = (await mustGit(projectDir, ["rev-parse", "--show-toplevel"])).trim();
+  if (isSamePath(dir, top) || isSamePath(dir, projectDir)) {
+    return { dir, problem: "it worked in the project folder, not in a worktree of its own" };
+  }
+  const reported = new Set(build.changedFiles.flatMap((file) => [relativeName(dir, file), relativeName(top, file)]).map(foldName));
+  const misplaced = found
+    .filter((change) => change.folder === "project folder")
+    .flatMap((change) => change.files)
+    .filter((file) => reported.has(foldName(file)) || isDeclared(file, part.files));
+  if (misplaced.length > 0) return { dir, problem: `it worked in the project folder: ${nameFiles(misplaced)}` };
+  const from = (await mustGit(dir, ["merge-base", "HEAD", part.base])).trim();
+  const changed = await namesBetween(dir, from, await snapshotWorktree(dir));
+  return { dir, problem: changed.length > 0 ? null : "its worktree has no change" };
+}
+
+const StoredCheckout = Schema.NullOr(Schema.Struct({ dir: Schema.String, state: StoredFiles }));
+
+const PartPayload = Schema.Struct({
+  parentRun: Schema.String,
+  project: Schema.String,
+  task: Schema.String,
+  shortTitle: Schema.String,
+  depth: DepthSchema,
+  maxConsults: Schema.Number,
+  reviewRounds: Schema.Number,
+  extraSkills: Schema.Array(Schema.String),
+  partId: Schema.String,
+  stageName: Schema.String,
+  baseRef: Schema.String,
+  startFromOrigin: Schema.Boolean,
+  base: Schema.String,
+  worker: ModelRefV7,
+  models: ResolvedModelsV10,
+  reviewers: Schema.Array(Schema.Literals(["sol", "neon"])),
+  castNote: Schema.String,
+  repoSnapshot: RepoSnapshotV5,
+  approved: ApprovedChecks,
+  plan: PlanResultV10,
+  verification: PlanVerification,
+  opusThread: Schema.String,
+  workSkills: Schema.Array(Schema.String),
+  reviewSkills: Schema.Array(Schema.String),
+  planSkills: Schema.Array(Schema.String),
+});
+type PartPayloadT = typeof PartPayload.Type;
+
+const PartResult = Schema.Struct({
+  status: Schema.Literals(["approved", "not_approved", "failed"]),
+  reason: Schema.NullOr(Schema.String),
+  workingDir: Schema.String,
+  thread: Schema.String,
+  summary: Schema.String,
+  checksRun: Schema.Array(Schema.String),
+  findings: Schema.Array(ReviewFindingV9),
+  checksState: Schema.Literals(["passed", "failed", "not_run", "waits_for_merge"]),
+  waited: Schema.Array(Waited),
+  consultsUsed: Schema.Number,
+  reviewRounds: Schema.Number,
+  checkRetries: Schema.Number,
+  premiseChecks: Schema.Number,
+  repeatedRules: Schema.Array(Schema.String),
+  neonOptionsUsed: Schema.Number,
+  strayChanges: Schema.Array(StrayChange),
+  /** The commit of what the last review saw, or "". */
+  covered: Schema.String,
+});
+type PartResultT = typeof PartResult.Type;
+
+/** What a builder's stage needs of the run, from a part's payload. Also for the parent's later turns on its thread. */
+function partUnit(input: PartPayloadT, runId: string, version: number): BuildUnit {
+  const part = input.plan.parts.find((p) => p.id === input.partId)!;
+  const partIds = input.plan.parts.map((p) => p.id);
+  const criteria = (part.acceptanceCriteria ?? []).map((text, i) => `C${i + 1}: ${text}`);
+  const task = [`Part ${part.id} of a larger job: ${part.title}`, "", part.instructions, "", `Files of this part: ${nameFiles(part.files)}`].join("\n");
+  const numberedPlan = { ...input.plan, acceptanceCriteria: criteria };
+  const found: StrayT[] = [];
+  const watch = strayWatch(found);
+  const id = onOneLine(part.id);
+  return {
+    suffix: "",
+    model: input.worker,
+    threadTitle: `${input.worker.model} Build part ${id}: ${input.shortTitle}`,
+    brief: [
+      ...buildPartStartBlock(part, input.plan.parts.filter((p) => p.id !== part.id)),
+      "",
+      buildSonnetStartBrief(task, numberedPlan, input.verification, input.maxConsults, input.repoSnapshot, true, input.approved.commands),
+      ...formatAttachedSkillsBlock(input.workSkills, input.repoSnapshot.skillsRoot),
+      "",
+      partEndLine(part),
+    ].join("\n"),
+    runId,
+    version,
+    payload: { project: input.project, task },
+    depth: input.depth,
+    useWorktree: true,
+    worktreeBaseRef: input.baseRef,
+    buildWorkspace: { type: "worktree", baseRef: input.baseRef, startFromOrigin: input.startFromOrigin },
+    buildEnv: undefined,
+    defaultEnv: undefined,
+    shortTitle: `${id}: ${input.shortTitle}`,
+    maxConsults: input.maxConsults,
+    models: input.models,
+    castNote: () => input.castNote,
+    repoSnapshot: input.repoSnapshot,
+    approved: input.approved,
+    plan: input.plan,
+    numberedPlan,
+    verificationSummary: input.verification,
+    workSkills: input.workSkills,
+    reviewSkills: input.reviewSkills,
+    planSkills: input.planSkills,
+    pickSkills: (stage) =>
+      selectSkillsForStage(stage, input.task, input.repoSnapshot.availableSkills, input.extraSkills),
+    opusThread: input.opusThread,
+    reviewerOrder: input.reviewers,
+    reviewerModels: { sol: input.models.sol, neon: input.models.neonReviewer },
+    plannedReviewRounds: input.reviewRounds,
+    firstReviewers: input.reviewers,
+    outgrewAtPlanning: null,
+    runTags: [],
+    watch,
+    folderLabel: `part ${id}'s worktree`,
+    stageName: input.stageName,
+    endsOnStop: true,
+    isolated: true,
+    tagTechnicalStops: true,
+    part: { base: input.base, files: part.files },
+    judge: (checks, build) => judgePart(checks, build, part.id, partIds, input.approved.commands),
+    reviewBlock: (judged) => [...buildPartReviewBlock(part, input.plan, judged), ...formatStray(found)],
+  };
+}
+
+/** One part, as a run of its own: its step names do not depend on what the other parts do. */
+function defineBuildPart(version: number) {
+  return workflow(
+    "plan-build-review-part",
+    { version, payload: PartPayload, returns: PartResult, asks: { escalation: "Resolve pipeline blocker?" } },
+    Effect.fn(function* (input, run) {
+      const unit = partUnit(input, run.id, version);
+      const done = yield* buildAndReview(unit);
+      return {
+        status: done.status as PartResultT["status"],
+        reason: done.notApprovedReason,
+        workingDir: done.workingDir,
+        thread: done.thread,
+        summary: done.build?.summary ?? "",
+        checksRun: done.build?.checksRun ?? [],
+        findings: done.finalReview?.findings ?? [],
+        checksState: done.checksState as PartResultT["checksState"],
+        waited: done.waited,
+        consultsUsed: done.consultsUsed,
+        reviewRounds: done.reviewRounds,
+        checkRetries: done.checkRetries,
+        premiseChecks: done.premiseChecks,
+        repeatedRules: done.repeatedRules,
+        neonOptionsUsed: done.neonOptionsUsed,
+        strayChanges: unit.watch!.found,
+        covered: done.covered,
+      };
+    }),
+  );
+}
+
+const buildPart = defineBuildPart(1);
+
+// ── Version 10: merging the parts, and the gate on the result ──────────────────
+
+/** The folder where the result is collected, and the commit (on no branch) of what it holds. */
+const Merged = Schema.Struct({ dir: Schema.String, commit: Schema.String, tree: Schema.String });
+type MergedT = typeof Merged.Type;
+
+const treeOf = async (dir: string, commit: string) => (await mustGit(dir, ["rev-parse", `${commit}^{tree}`])).trim();
+
+/**
+ * The commit that a worktree from `ref` would start from, fetched as T3 does: that branch only, and without it when
+ * the remote cannot be reached.
+ */
+async function startCommit(projectDir: string, ref: string, fallback: string): Promise<string> {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  const verify = async (rev: string) => {
+    const found = await gitWithEnv(projectDir, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`], env);
+    return found.ok ? found.stdout.trim() : "";
+  };
+  const remotes = (await mustGit(projectDir, ["remote"])).split(/\r?\n/).filter(Boolean);
+  const named = remotes.find((remote) => ref.startsWith(`${remote}/`));
+  const remote = named ?? (ref !== "HEAD" && remotes.includes("origin") ? "origin" : undefined);
+  if (remote) {
+    const branch = named ? ref.slice(named.length + 1) : ref;
+    await gitWithEnv(projectDir, ["fetch", "--quiet", "--no-tags", remote, branch], env);
+    const fetched = await verify(`refs/remotes/${remote}/${branch}`);
+    if (fetched) return fetched;
+  }
+  return (await verify(ref)) || fallback;
+}
+
+/**
+ * Brings the parent folder to `tree`. Can run twice. `theirs` is the commit of the part that the tree takes in.
+ * When it is `refused`, the merged state stays as it was.
+ */
+async function advance(merged: MergedT, tree: string, theirs: string, folderHasIt = false): Promise<{ merged: MergedT; refused: string[] }> {
+  const refused = folderHasIt ? [] : await applyJoin(merged.dir, merged.commit, tree);
+  if (refused.length > 0) return { merged, refused };
+  const args = [...JOIN_IDENTITY, "commit-tree", "-p", merged.commit, "-p", theirs, "-m", "agent-cast merged parts", tree];
+  const commit = await mustGit(merged.dir, args, { ...process.env, ...JOIN_DATES });
+  return { merged: { dir: merged.dir, commit: commit.trim(), tree }, refused };
+}
+
+const Resolution = Schema.Struct({ file: Schema.String, resolution: Schema.String });
+const JoinStepResult = Schema.Struct({ ...BuildStepResult.fields, resolutions: Schema.Array(Resolution) });
+const JoinCheck = Schema.Struct({
+  /** What was looked at, and what is merged when nothing is open. */
+  commit: Schema.String,
+  open: Schema.Array(Schema.Struct({ file: Schema.String, problem: Schema.String })),
+  resolutions: Schema.Array(Resolution),
+});
+const JoinConflict = Schema.Struct({
+  file: Schema.String,
+  parts: Schema.Array(Schema.String),
+  kind: Schema.Literals(["markers", "no-markers", "overlap"]),
+  resolution: Schema.String,
+});
+type JoinConflictT = typeof JoinConflict.Type;
+
+/** What still keeps the joined files from being settled, and what the worker says it did. */
+async function checkJoined(
+  dir: string,
+  join: JoinPlanT,
+  files: readonly string[],
+  given: readonly (typeof Resolution.Type)[],
+  needResolutions: boolean,
+): Promise<typeof JoinCheck.Type> {
+  const named = given.map((entry) => ({ file: foldName(relativeName(dir, entry.file)), resolution: entry.resolution.trim() }));
+  const open: { file: string; problem: string }[] = [];
+  const resolutions: { file: string; resolution: string }[] = [];
+  const commit = await snapshotWorktree(dir, join.tree);
+  for (const file of files) {
+    // Deleted, or replaced by a folder, is a way to settle a file: then there is no blob.
+    const blob = await gitWithEnv(dir, ["cat-file", "blob", `${commit}:${file}`], process.env);
+    const text = blob.ok ? blob.stdout : "";
+    const resolution = named.filter((entry) => entry.file === foldName(file) && entry.resolution).at(-1)?.resolution;
+    if (resolution) resolutions.push({ file, resolution });
+    if (hasMarkers(text, join.ours, join.theirs)) open.push({ file, problem: "still has conflict markers" });
+    else if (needResolutions && !resolution) open.push({ file, problem: "no resolution given" });
+  }
+  return { commit, open, resolutions };
+}
+
+/** One argument of a shell command, whatever the name holds. */
+const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+
+function buildJoinBrief(join: JoinPlanT, partId: string, parentDir: string): string[] {
+  const how = (c: JoinPlanT["conflicts"][number]) => {
+    const name = onOneLine(c.file);
+    const now = c.holds === "merged" ? "the merged side's version" : c.holds === "yours" ? "your version" : c.holds === "none" ? "no file" : "neither side's version";
+    const theirs = quoted(`${join.theirs}:${c.file}`);
+    return [
+      c.markers
+        ? `- ${name}: has conflict markers (\`<<<<<<< ${join.ours}\` starts what is merged already, \`>>>>>>> ${join.theirs}\` ends yours)`
+        : `- ${name}: no conflict markers, because git could not mark it (one side deleted it, or it is binary). Your folder holds ${now} now.`,
+      c.inMerged ? `  merged side: \`git show ${quoted(`${join.ours}:${c.file}`)}\`` : "  merged side: deleted it",
+      c.inYours
+        ? `  yours: \`git show ${theirs}\`; to put yours back: \`git show ${theirs} > ${quoted(c.file)}\` (or \`git restore --source=${join.theirs} --worktree -- ${quoted(c.file)}\`, which keeps the bytes in every shell)`
+        : "  yours: you deleted it (to keep that, delete the file)",
+    ];
+  };
+  return [
+    `Your part ${onOneLine(partId)} is being merged with the parts that are merged already. Your worktree now holds the merged result, and these files need your decision:`,
+    ...join.conflicts.flatMap(how),
+    ...join.overlap.map((file) => `- ${onOneLine(file)}: git merged it cleanly, but both sides changed it: check that both changes are there`),
+    `The merged parts without yours are in this folder, to READ only (change nothing there): ${parentDir}`,
+    "The `git show` commands above only read, and give both versions exactly.",
+    "Change only your own worktree, and do not commit. Give for every listed file one entry in `resolutions`: `file`, and `resolution` with what you did, in one sentence.",
+    BLOCKED_RULE,
+  ];
+}
+
+const GateFinding = Schema.Struct({ ...ReviewFindingV9.fields, part: Schema.String });
+type GateFindingT = typeof GateFinding.Type;
+const GateReviewResult = Schema.Struct({ ...CodeReviewResultV9.fields, findings: Schema.Array(GateFinding) });
+
+const MAX_MERGED_REVIEW_ROUNDS = 2;
+
+type PartOutcomeT = {
+  id: string;
+  title: string;
+  worker: number;
+  model: string;
+  status: "merged" | "not_approved" | "failed" | "not_built";
+  reason: string | null;
+  workingDir: string;
+  reviewRounds: number;
+  checks: PartResultT["checksState"];
+  waited: readonly WaitedT[];
+};
+const PartOutcome = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  worker: Schema.Number,
+  model: Schema.String,
+  status: Schema.Literals(["merged", "not_approved", "failed", "not_built"]),
+  reason: Schema.NullOr(Schema.String),
+  workingDir: Schema.String,
+  reviewRounds: Schema.Number,
+  checks: Schema.Literals(["passed", "failed", "not_run", "waits_for_merge"]),
+  waited: Schema.Array(Waited),
+});
+
+const WorkflowOutputV10 = Schema.Struct({
+  ...WorkflowOutputV9.fields,
+  workersUsed: Schema.Number,
+  oneWorkerReason: Schema.NullOr(Schema.String),
+  parts: Schema.Array(PartOutcome),
+  joinConflicts: Schema.Array(JoinConflict),
+  buildNotes: Schema.Array(Schema.String),
+  strayChanges: Schema.Array(StrayChange),
+});
+
+/** A part that ran: its last child run, and what the parent needs to take further turns on its thread. */
+type BuiltPart = { part: PartT; no: number; worker: number; input: PartPayloadT; result: PartResultT; consultsUsed: number };
+
+/** The same change seen by two parts is named once. */
+function withoutDoubles(changes: readonly StrayT[]): StrayT[] {
+  const seen = new Set<string>();
+  return changes.flatMap((change) => {
+    const files = change.files.filter((file) => !seen.has(`${change.folder}\0${file}`));
+    for (const file of files) seen.add(`${change.folder}\0${file}`);
+    return files.length > 0 ? [{ ...change, files }] : [];
+  });
+}
+
+/** Reviewers of another provider than the part's builder, where one is configured. */
+function reviewersFor(worker: ResolvedModelsV9T["sonnet"], planned: readonly ReviewerId[], models: ResolvedModelsV9T) {
+  const all = { sol: models.sol, neon: models.neonReviewer };
+  const other = { sol: models.neonReviewerError ? undefined : ("neon" as const), neon: "sol" as const };
+  const same = (id: ReviewerId) => all[id].instanceId === worker.instanceId;
+  let kept = false;
+  const chosen = planned.map((id) => {
+    if (!same(id)) return id;
+    const instead = other[id];
+    if (instead && !same(instead)) return instead;
+    kept = true;
+    return id;
+  });
+  const reviewers = [...new Set(chosen)];
+  return { reviewers, kept, fewer: reviewers.length < chosen.length };
+}
+
+/**
+ * Builds the independent parts at the same time, each as a child run with its own reviews, merges the approved ones,
+ * then the dependent ones, and checks the merged result once. Nothing here runs at the same time but the child runs.
+ */
+const buildInParts = Effect.fn(function* (job: {
+  run: Omit<BuildUnit, "suffix" | "model" | "threadTitle" | "brief">;
+  plan: PlanV10T;
+  verification: VerificationT;
+  workers: readonly ResolvedModelsV9T["sonnet"][];
+  extraSkills: readonly string[];
+}) {
+  const { run, plan, workers } = job;
+  const { models, approved, repoSnapshot, opusThread } = run;
+  const parts = plan.parts;
+  // One commit for all independent parts: the branch can move between two starts.
+  const base = yield* step(
+    "parts-base",
+    { returns: Schema.String },
+    Effect.promise(() => startCommit(repoSnapshot.targetDir, run.worktreeBaseRef, repoSnapshot.baseRefSha || repoSnapshot.headSha)),
+  );
+  const independent = parts.filter((part) => part.dependsOn.length === 0);
+  const count = Math.min(workers.length, independent.length);
+  const buildNotes: string[] = [];
+  const strays: StrayT[] = [];
+  const joinConflicts: JoinConflictT[] = [];
+  const outcomes = new Map<string, PartOutcomeT>();
+  const mergedIds: string[] = [];
+  const builtParts = new Map<string, BuiltPart>();
+  const castNote = run.castNote();
+  let runTags = [...run.runTags, `workers-${count}`];
+  const addTag = (tag: string) => {
+    if (!runTags.includes(tag)) runTags = [...runTags, tag];
+  };
+  if (new Set(workers.slice(0, count).map((w) => w.instanceId)).size < count) addTag("shared-subscription");
+  yield* tags(runTags);
+  let consultsUsed = 0;
+  let reviewRounds = 0;
+  let checkRetries = 0;
+  let premiseChecks = 0;
+  let neonOptionsUsed = 0;
+  const repeatedRules = new Set<string>();
+  const openFindings: FindingV9T[] = [];
+
+  // `order` is the plan's independent parts first, then the dependent ones: each has its own worker in turn.
+  const order = [...independent, ...parts.filter((part) => part.dependsOn.length > 0)];
+  const prepare = (part: PartT, from: { baseRef: string; startFromOrigin: boolean; base: string; stageName: string }) => {
+    const no = parts.indexOf(part) + 1;
+    const worker = order.indexOf(part) % count;
+    const { reviewers, kept, fewer } = reviewersFor(workers[worker], run.firstReviewers, models);
+    if (kept) {
+      buildNotes.push(`Part ${onOneLine(part.id)}: no reviewer of another provider than its builder is configured, so one of the same provider reviews it.`);
+    }
+    if (fewer) {
+      buildNotes.push(`Part ${onOneLine(part.id)}: only one configured reviewer is of another provider than its builder, so one reviews it instead of two.`);
+    }
+    const input: PartPayloadT = {
+      parentRun: run.runId,
+      project: run.payload.project,
+      task: run.payload.task,
+      shortTitle: run.shortTitle,
+      depth: run.depth,
+      maxConsults: run.maxConsults,
+      reviewRounds: run.plannedReviewRounds,
+      extraSkills: job.extraSkills,
+      partId: part.id,
+      ...from,
+      worker: workers[worker],
+      models: models as PartPayloadT["models"],
+      reviewers,
+      castNote,
+      repoSnapshot,
+      approved,
+      plan,
+      verification: job.verification,
+      opusThread,
+      workSkills: run.workSkills,
+      reviewSkills: run.reviewSkills,
+      planSkills: run.planSkills,
+    };
+    return { part, no, worker: worker + 1, input };
+  };
+
+  // A part that failed is started once more, in its own place, so that the others do not wait for it.
+  const invokePart = Effect.fn(function* (prepared: ReturnType<typeof prepare>) {
+    const results: PartResultT[] = [];
+    for (let start = 1; start <= MAX_PART_STARTS; start++) {
+      const name = `part-${prepared.no}${"-again".repeat(start - 1)}`;
+      const ran = yield* invoke(name, buildPart, prepared.input);
+      results.push(
+        ran.outcome === "completed"
+          ? ran.value
+          : ran.outcome === "stopped"
+            ? { ...endedEarly(`technical stop: its run stopped: ${ran.reason}`), status: "failed" as const }
+            : endedEarly(`its run ${ran.outcome}: ${ran.reason}`),
+      );
+      if (results.at(-1)!.status !== "failed") break;
+    }
+    return { ...prepared, results };
+  });
+
+  const record = (ran: { part: PartT; no: number; worker: number; input: PartPayloadT; results: PartResultT[] }) => {
+    const result = ran.results.at(-1)!;
+    if (ran.results.length > 1 || result.status === "failed") {
+      addTag("part-failed");
+      buildNotes.push(`Part ${onOneLine(ran.part.id)} failed and was started again: ${onOneLine(ran.results[0].reason ?? "")}`);
+    }
+    for (const each of ran.results) {
+      consultsUsed += each.consultsUsed;
+      reviewRounds += each.reviewRounds;
+      checkRetries += each.checkRetries;
+      premiseChecks += each.premiseChecks;
+      neonOptionsUsed += each.neonOptionsUsed;
+      strays.push(...each.strayChanges);
+    }
+    result.repeatedRules.forEach((rule) => repeatedRules.add(rule));
+    const built = { ...ran, result, consultsUsed: result.consultsUsed };
+    builtParts.set(ran.part.id, built);
+    outcomes.set(ran.part.id, {
+      id: ran.part.id,
+      title: ran.part.title,
+      worker: ran.worker,
+      model: `${workers[ran.worker - 1].instanceId}/${workers[ran.worker - 1].model}`,
+      status: result.status === "failed" ? "failed" : "not_approved",
+      reason: result.reason,
+      workingDir: result.workingDir,
+      reviewRounds: result.reviewRounds,
+      checks: result.checksState,
+      waited: result.waited,
+    });
+    return built;
+  };
+
+  let merged: MergedT | null = null;
+  // What each merged part's worktree held when the run last took or wrote it: anything else there is someone's edit.
+  const held = new Map<string, string>();
+  // Files that a join or a gate fix changed after the parts' own reviews: the gate reviews each in full.
+  const unreviewed = new Set<string>();
+  const settle = (built: BuiltPart, status: PartOutcomeT["status"], reason: string | null) => {
+    outcomes.set(built.part.id, { ...outcomes.get(built.part.id)!, status, reason });
+    if (status === "merged") mergedIds.push(built.part.id);
+    else openFindings.push(...built.result.findings);
+  };
+  const watch = strayWatch(strays);
+  const lookAtProject = (label: string, during: string | null) =>
+    watch(`stray-project-${label}`, "project folder", during, async () => repoSnapshot.targetDir);
+
+  /** A turn of a part's builder that the parent asks for, with the questions that may follow it. */
+  const turnOn = Effect.fn(function* (built: BuiltPart, suffix: string, stageName: string, turn: NonNullable<BuildUnit["turn"]>, brief: string[]) {
+    const unit = partUnit(built.input, run.runId, run.version);
+    const done = yield* buildAndReview({
+      ...unit,
+      suffix,
+      stageName,
+      turn,
+      brief: [...brief, ...formatAttachedSkillsBlock(run.workSkills, repoSnapshot.skillsRoot)].join("\n"),
+      part: undefined,
+      watch,
+      maxConsults: Math.max(0, run.maxConsults - built.consultsUsed),
+    });
+    built.consultsUsed += done.consultsUsed;
+    consultsUsed += done.consultsUsed;
+    neonOptionsUsed += done.neonOptionsUsed;
+    return done as typeof done & { gaveUp: string | null; died: { reason: string } | null };
+  });
+
+  /** The worker of a part settles what git could not, in its own worktree. Null means the user stopped. */
+  const resolveJoin = Effect.fn(function* (built: BuiltPart, join: JoinPlanT) {
+    const files = [...join.conflicts.map((c) => c.file), ...join.overlap];
+    const dir = built.result.workingDir;
+    const thread = built.result.thread;
+    const refused = yield* step(
+      `join-apply-part-${built.no}`,
+      { returns: Schema.Array(Schema.String) },
+      Effect.promise(() => applyJoin(dir, join.theirs, join.tree)),
+    );
+    if (refused.length > 0) return { stopped: null, died: null, refused };
+    const check = (n: number, given: readonly (typeof Resolution.Type)[], need: boolean) =>
+      step(`join-check-${built.no}-${n}`, { returns: JoinCheck }, Effect.promise(() => checkJoined(dir, join, files, given, need)));
+    const turn = { thread, name: "build-join", returns: JoinStepResult };
+    const first = yield* turnOn(built, `-${built.no}`, "the join", turn, buildJoinBrief(join, built.part.id, merged!.dir));
+    if (first.died) return { died: first.died.reason };
+    if (first.gaveUp !== null) return { stopped: first.gaveUp, died: null };
+    let given = (first.firstValue as typeof JoinStepResult.Type).resolutions;
+    let build = first.build;
+    let checked = yield* check(1, given, true);
+    if (checked.open.length > 0) {
+      const again = yield* turnOn(built, `-${built.no}-retry`, "the join", turn, [
+        "These files are still open:",
+        ...checked.open.map((o) => `- ${onOneLine(o.file)}: ${o.problem}`),
+        "Settle them in your own worktree as before, and give their `resolutions`.",
+        BLOCKED_RULE,
+      ]);
+      if (again.died) return { died: again.died.reason };
+      if (again.gaveUp !== null) return { stopped: again.gaveUp, died: null };
+      given = [...given, ...(again.firstValue as typeof JoinStepResult.Type).resolutions];
+      build = again.build;
+      checked = yield* check(2, given, true);
+    }
+    // Each round asks the user, who ends this with `stop`. After `continue` only the markers count.
+    for (let n = 3; checked.open.length > 0; n++) {
+      const reason = `the joined files are not settled: ${checked.open.map((o) => `${onOneLine(o.file)}: ${o.problem}`).join("; ")}`;
+      const handIn = { ...build, status: "blocked" as const, blockedReason: reason };
+      const asked = yield* turnOn(built, `-${built.no}-open-${n}`, "the join", { thread, handIn }, []);
+      if (asked.died) return { died: asked.died.reason };
+      if (asked.gaveUp !== null) return { stopped: asked.gaveUp, died: null };
+      build = asked.build;
+      checked = yield* check(n, given, false);
+    }
+    const resolutions = files.map(
+      (file) => checked.resolutions.find((r) => r.file === file)?.resolution ?? `not given. The worker's summary: ${onOneLine(build.summary)}`,
+    );
+    return { stopped: null, died: null, commit: checked.commit, files, resolutions };
+  });
+
+  const merge = Effect.fn(function* (built: BuiltPart) {
+    const { part, no, result } = built;
+    const dir = result.workingDir;
+    const id = onOneLine(part.id);
+    const others = parts.filter((p) => p !== part);
+    // One commit of the worktree, taken first: it is what is compared with the review, and what is merged.
+    const now = dir
+      ? yield* step(
+          `merge-check-${no}`,
+          { returns: Schema.Struct({ commit: Schema.String, changed: Schema.Array(Schema.String), foreign: Schema.Array(Schema.String) }) },
+          Effect.promise(async () => {
+            const commit = await snapshotWorktree(dir);
+            const changed = result.covered ? await namesBetween(dir, result.covered, commit) : [];
+            const from = (await mustGit(dir, ["merge-base", "HEAD", built.input.base])).trim();
+            const foreign = (await namesBetween(dir, from, commit)).filter(
+              (file) => !isDeclared(file, part.files) && others.some((other) => isDeclared(file, other.files)),
+            );
+            return { commit, changed, foreign };
+          }),
+        )
+      : { commit: "", changed: [], foreign: [] };
+    const folder = `part ${id}'s worktree`;
+    if (now.changed.length > 0) strays.push({ during: "after its review", folder, files: now.changed });
+    const foreign = now.foreign.filter((file) => !now.changed.includes(file));
+    if (foreign.length > 0) strays.push({ during: built.input.stageName, folder, files: foreign });
+    if (result.status !== "approved") return settle(built, result.status, result.reason);
+    if (now.changed.length > 0) return settle(built, "not_approved", `its files changed after its review: ${nameFiles(now.changed)}`);
+    if (!result.covered) return settle(built, "not_approved", "what its reviewers saw is not known");
+    const twin = [...builtParts.values()].find((b) => b !== built && mergedIds.includes(b.part.id) && isSamePath(b.result.workingDir, dir));
+    if (twin) return settle(built, "failed", `it has the same worktree as part ${onOneLine(twin.part.id)}`);
+    if (merged === null) {
+      // This worktree becomes the collecting folder, so it must still hold exactly that commit.
+      const first = yield* step(
+        `merge-first-${no}`,
+        { returns: Schema.Struct({ merged: Merged, changed: Schema.Array(Schema.String) }) },
+        Effect.promise(async () => {
+          const changed = await namesBetween(dir, now.commit, await snapshotWorktree(dir));
+          return { merged: { dir, commit: now.commit, tree: await treeOf(dir, now.commit) }, changed };
+        }),
+      );
+      if (first.changed.length > 0) {
+        strays.push({ during: "after its review", folder, files: first.changed });
+        return settle(built, "not_approved", `its files changed after its review: ${nameFiles(first.changed)}`);
+      }
+      merged = first.merged;
+      held.set(part.id, merged.commit);
+      return settle(built, "merged", null);
+    }
+    const parent: MergedT = merged;
+    const join = yield* step(`join-commits-${no}`, { returns: JoinPlan }, Effect.promise(() => planJoin(parent.dir, parent.commit, now.commit)));
+    const holders = mergedIds.map((other) => builtParts.get(other)!.part);
+    /** Every place where two parts met is listed, settled or not. */
+    const listJoined = (files: readonly string[], resolution: (i: number) => string) => {
+      files.forEach((file, i) => {
+        const conflict = join.conflicts.find((c) => c.file === file);
+        const declaring = holders.filter((other) => isDeclared(file, other.files));
+        joinConflicts.push({
+          file,
+          parts: [...(declaring.length ? declaring : holders).map((p) => p.id), part.id],
+          kind: conflict ? (conflict.markers ? "markers" : "no-markers") : join.overlap.includes(file) ? "overlap" : "no-markers",
+          resolution: resolution(i),
+        });
+      });
+    };
+    const joinedFiles = [...join.conflicts.map((c) => c.file), ...join.overlap];
+    if (join.clashes.length > 0) {
+      addTag("join-conflict");
+      listJoined([...join.clashes, ...joinedFiles], () => "not resolved: names differ only in case, so the part was not merged");
+      return settle(built, "not_approved", `its file names differ only in case from others: ${nameFiles(join.clashes)}`);
+    }
+    let theirs = join.theirs;
+    let resolutions: { files: readonly string[]; given: readonly string[] } | null = null;
+    /** The part stays out: a folder that the join would be written into is not as the run left it. */
+    const keptOut = (owner: string, files: readonly string[], why: string) => {
+      strays.push({ during: "the merge", folder: `part ${onOneLine(owner)}'s worktree`, files });
+      const reason = `${why}: ${nameFiles(files)}`;
+      listJoined(resolutions?.files ?? joinedFiles, () => `not resolved: ${reason}`);
+      settle(built, "not_approved", reason);
+    };
+    if (joinedFiles.length > 0) {
+      addTag("join-conflict");
+      const settled = yield* resolveJoin(built, join);
+      if ("refused" in settled) return keptOut(part.id, settled.refused!, "its worktree changed before the join was written there");
+      if (settled.died !== null) {
+        const reason = `technical stop: ${settled.died}`;
+        listJoined(joinedFiles, () => `not resolved: ${reason}`);
+        return settle(built, "not_approved", reason);
+      }
+      if (settled.stopped !== null) {
+        const reason = `the user answered stop while it was merged: ${settled.stopped}`;
+        listJoined(joinedFiles, () => `not resolved: ${onOneLine(reason)}`);
+        return settle(built, "not_approved", reason);
+      }
+      theirs = settled.commit!;
+      resolutions = { files: settled.files!, given: settled.resolutions! };
+    }
+    const resolved = resolutions !== null;
+    const applied = yield* step(
+      `join-apply-${no}`,
+      { returns: Schema.Struct({ merged: Merged, refused: Schema.Array(Schema.String), changed: Schema.Array(Schema.String) }) },
+      Effect.promise(async () => {
+        const taken = await advance(parent, resolved ? await treeOf(parent.dir, theirs) : join.tree, theirs);
+        // What the worker made of git's merge: no review has seen it.
+        const changed = resolved && taken.refused.length === 0 ? await namesBetween(parent.dir, join.tree, theirs) : [];
+        return { ...taken, changed };
+      }),
+    );
+    if (applied.refused.length > 0) return keptOut(mergedIds[0], applied.refused, "the folder it would be merged into changed");
+    merged = applied.merged;
+    for (const file of applied.changed) unreviewed.add(file);
+    if (resolutions) listJoined(resolutions.files, (i) => resolutions.given[i]);
+    held.set(part.id, theirs);
+    settle(built, "merged", null);
+  });
+
+  yield* lookAtProject("before-parts", null);
+  const fromRepo = { baseRef: base, startFromOrigin: false, base, stageName: "parallel build" };
+  const prepared = independent.map((part) => prepare(part, fromRepo));
+  // One lane per worker, each with its parts one after another: a worker never has two while another has none.
+  const lane = Effect.fn(function* (k: number) {
+    const done = [];
+    for (const each of prepared.filter((_, i) => i % count === k)) done.push(yield* invokePart(each));
+    return done;
+  });
+  const lanes = yield* Effect.all(
+    Array.from({ length: count }, (_, k) => lane(k)),
+    { concurrency: count },
+  );
+  // Only here, in the plan's order: the branches end in any order.
+  const ran = prepared.map((_, i) => lanes[i % count][Math.floor(i / count)]);
+  for (const built of ran.map(record)) yield* merge(built);
+
+  for (const part of order.slice(independent.length)) {
+    const missing = part.dependsOn.filter((id) => !mergedIds.includes(id));
+    if (missing.length > 0 || merged === null) {
+      const no = parts.indexOf(part) + 1;
+      const worker = order.indexOf(part) % count;
+      outcomes.set(part.id, {
+        id: part.id,
+        title: part.title,
+        worker: worker + 1,
+        model: `${workers[worker].instanceId}/${workers[worker].model}`,
+        status: "not_built",
+        reason: `it needs ${nameFiles(missing)}, which is not merged`,
+        workingDir: "",
+        reviewRounds: 0,
+        checks: "not_run",
+        waited: [],
+      });
+      continue;
+    }
+    const commit: string = (merged as MergedT).commit;
+    yield* merge(record(yield* invokePart(prepare(part, { baseRef: commit, startFromOrigin: false, base: commit, stageName: "build" }))));
+  }
+  yield* lookAtProject("after-merge", "the merge");
+
+  // ── The gate ──
+  const outcomeList = () => parts.map((part) => outcomes.get(part.id)!);
+  const left = outcomeList().filter((o) => o.status !== "merged");
+  const notRun = (reason: string): ChecksT => ({ state: "not_run", reason, workingDir: "", commit: "", filesHash: "", runs: [] });
+  let checks: ChecksT = notRun("The gate on the merged result was skipped.");
+  let weakenedTests = notScanned("The gate on the merged result was skipped.");
+  let reviewSummary = "";
+  let unmet: string[] = [];
+  let gateFindings: FindingV9T[] = [];
+
+  if (left.length > 0) {
+    addTag("part-not-merged");
+    const reason = `not merged: ${left.map((o) => `part ${onOneLine(o.id)} (${o.status}: ${onOneLine(o.reason ?? "")})`).join("; ")}`;
+    checks = notRun(`The gate was skipped, because the result is incomplete: ${reason}`);
+    weakenedTests = notScanned(checks.reason);
+    unmet = [reason];
+  } else {
+    let thread: string | undefined;
+    let turns = 0;
+    let retries = 0;
+    let stopped: string | null = null;
+    // Files that are not what the gate left there: nothing is written over them, and the gate ends.
+    const dirty: string[] = [];
+    // A dead agent at the gate: the merged result is kept, and the run is not approved.
+    let broken: string | null = null;
+    const halted = () => stopped !== null || dirty.length > 0 || broken !== null;
+    // Reviewed by a provider that built none of the merged parts, or else not all of them.
+    const providers = mergedIds.map((id) => workers[outcomes.get(id)!.worker - 1].instanceId);
+    const configured = [models.sol, ...(models.neonReviewerError ? [] : [models.neonReviewer])];
+    const other =
+      configured.find((m) => !providers.includes(m.instanceId)) ?? configured.find((m) => providers.some((p) => p !== m.instanceId));
+    if (!other) {
+      buildNotes.push(`Gate: every configured reviewer's provider built all the merged parts, so ${onOneLine(models.sol.model)} reviews the merged result anyway.`);
+    }
+    const reviewer = other ?? models.sol;
+    const runChecks = (name: string) =>
+      step(
+        name,
+        { returns: ChecksResult },
+        Effect.promise(async (): Promise<ChecksT> => {
+          if (approved.commands.length === 0) return notRun(whyNoneApproved(approved, plan.verificationCommands));
+          const result = await runApprovedChecks(approved.commands, merged!.dir, approved.projectDir);
+          return { ...result, reason: onOneLine(result.reason) };
+        }),
+      );
+    const ownerOf = (id: string) => (mergedIds.includes(id) ? builtParts.get(id)! : builtParts.get(mergedIds.at(-1)!)!);
+    const waitingFor = (command: string) =>
+      mergedIds.find((id) => outcomes.get(id)!.waited.some((w) => w.command === command)) ?? mergedIds.at(-1)!;
+
+    /** One worker fixes on the merged state in its own worktree; its tree then goes back to the parent folder. */
+    const fix = Effect.fn(function* (built: BuiltPart, findings: readonly FindingV9T[], failed: ChecksT) {
+      const n = ++turns;
+      const dir = built.result.workingDir;
+      const now: MergedT = merged!;
+      const mine = held.get(built.part.id)!;
+      const same = isSamePath(dir, now.dir);
+      const changed = yield* step(
+        `gate-check-${n}`,
+        { returns: Schema.Struct({ parent: Schema.Array(Schema.String), part: Schema.Array(Schema.String), commit: Schema.String }) },
+        Effect.promise(async () => {
+          const parent = await namesBetween(now.dir, now.commit, await snapshotWorktree(now.dir, now.commit));
+          if (same) return { parent, part: [], commit: now.commit };
+          // The state that was compared is the one that may be written over, and nothing later.
+          const commit = await snapshotWorktree(dir, mine);
+          return { parent, part: await namesBetween(dir, mine, commit), commit };
+        }),
+      );
+      const changedAtGate = (owner: string, files: readonly string[]) => {
+        strays.push({ during: "the gate", folder: `part ${onOneLine(owner)}'s worktree`, files });
+        dirty.push(...files);
+      };
+      const found = [
+        { owner: mergedIds[0], files: changed.parent },
+        { owner: built.part.id, files: changed.part },
+      ].filter((each) => each.files.length > 0);
+      if (found.length > 0) {
+        for (const { owner, files } of found) changedAtGate(owner, files);
+        return;
+      }
+      const refused = yield* step(
+        `gate-apply-${n}`,
+        { returns: Schema.Array(Schema.String) },
+        Effect.promise(() => applyJoin(dir, changed.commit, now.tree)),
+      );
+      if (refused.length > 0) return changedAtGate(built.part.id, refused);
+      held.set(built.part.id, now.commit);
+      const done = yield* turnOn(built, `-merged-${n}`, "gate fix", { thread: built.result.thread, name: "build-fix", returns: BuildStepResult }, [
+        "All parts were merged, and the result was checked as a whole. Your worktree now holds the merged result. Fix what is listed here, in your worktree; change other parts' files only where the fix needs it. Do not commit.",
+        "Then submit `status: \"done\"`.",
+        BLOCKED_RULE,
+        ...(failed.state === "failed" ? formatChecks(failed, true) : []),
+        ...(findings.length ? ["", "Findings:", formatFindingsV9(findings)] : []),
+      ]);
+      if (done.died) {
+        broken = done.died.reason;
+        return;
+      }
+      if (done.gaveUp !== null) {
+        stopped = done.gaveUp;
+        return;
+      }
+      const taken = yield* step(
+        `gate-take-${n}`,
+        {
+          returns: Schema.Struct({
+            merged: Merged,
+            refused: Schema.Array(Schema.String),
+            changed: Schema.Array(Schema.String),
+            theirs: Schema.String,
+          }),
+        },
+        Effect.promise(async () => {
+          const theirs = await snapshotWorktree(dir, now.commit);
+          const advanced = await advance(now, await treeOf(dir, theirs), theirs, same);
+          const changed = advanced.refused.length === 0 ? await namesBetween(now.dir, now.commit, advanced.merged.commit) : [];
+          return { ...advanced, changed, theirs };
+        }),
+      );
+      if (taken.refused.length > 0) {
+        held.set(built.part.id, taken.theirs);
+        return changedAtGate(mergedIds[0], taken.refused);
+      }
+      merged = taken.merged;
+      held.set(built.part.id, taken.merged.commit);
+      for (const file of taken.changed) unreviewed.add(file);
+      yield* lookAtProject(`after-gate-fix-${n}`, "gate fix");
+    });
+
+    for (let round = 1; round <= MAX_MERGED_REVIEW_ROUNDS && !halted(); round++) {
+      checks = yield* runChecks(`checks-merged-${round}`);
+      while (checks.state === "failed" && retries < MAX_CHECK_RETRIES && !halted()) {
+        retries += 1;
+        const command = checks.runs.find((r) => !r.passed)?.command ?? "";
+        yield* fix(ownerOf(waitingFor(command)), [], checks);
+        checks = yield* runChecks(`checks-merged-${round}-retry-${retries}`);
+      }
+      if (halted()) break;
+      const holder: MergedT = merged!;
+      const before = yield* step(
+        `files-before-review-merged-${round}`,
+        { returns: StoredCheckout },
+        Effect.promise(async () => {
+          const state = await storeFilesInGit(holder.dir);
+          return state && { dir: holder.dir, state };
+        }),
+      );
+      const snapshot = yield* step(
+        `review-snapshot-merged-${round}`,
+        { returns: RepoSnapshotV5 },
+        Effect.promise(async () => ({
+          ...(await collectRepoSnapshot({
+            targetDir: holder.dir,
+            heading: "Pre-Fetched Review Diff Snapshot",
+            includeRepoOverview: false,
+            t3Metadata: `run=${run.runId}, version=v${run.version}, gate=${round}, workspace=worktree${castNote}`,
+            maxDigestChars: MAX_REVIEW_DIGEST_CHARS,
+            checkoutVerified: true,
+            baseSha: base,
+          })),
+          skillsRoot: repoSnapshot.skillsRoot,
+          availableSkills: repoSnapshot.availableSkills,
+        })),
+      );
+      weakenedTests = yield* step(
+        `weakened-tests-merged-${round}`,
+        { returns: WeakenedTests },
+        Effect.promise(async (): Promise<WeakenedTestsT> => {
+          try {
+            return await scanWeakenedTests(holder.dir, base);
+          } catch (error) {
+            return notScanned(error instanceof Error ? error.message : String(error));
+          }
+        }),
+      );
+      const brief = [
+        `You check how the parts of a job fit together after they were merged (round ${round}). Each part was already built, reviewed and fixed on its own in a worktree of its own: do NOT review the parts a second time.`,
+        "Look only at: the interfaces that the parts share; both sides of each conflict and overlap with its resolution; something that each part left to the other; duplicate or contradicting code; the commands that waited for the merge.",
+        "- Do NOT edit any files or make commits. Read-only; do not run the project's code: the workflow has run the approved checks.",
+        "- Every finding names `part`: the id of the part whose builder should fix it.",
+        'Review every file under "Places where two parts met" in full, for any defect in it, not only for how the parts fit.',
+        ...(unreviewed.size
+          ? ['Nobody has reviewed what was changed in the files under "Changed after the parts\' own reviews": review each of them in full too.']
+          : []),
+        '- Return `verdict: "approved"` if there are no P0/P1/P2 defects in how the parts fit or in those files.',
+        `- ${checkoutGuidance({} as BuildT, true, snapshot)}`,
+        buildCodeModeGuidance(snapshot),
+        ...formatSnapshotBlock(snapshot),
+        "",
+        "Original Task:",
+        run.payload.task,
+        "",
+        "The plan:",
+        plan.planMarkdown,
+        "",
+        "The parts:",
+        ...mergedIds.flatMap((id) => {
+          const built = builtParts.get(id)!;
+          return [partLine(built.part), `  Its builder says: ${onOneLine(built.result.summary)}`, ...outcomes.get(id)!.waited.map(waitedLine)];
+        }),
+        ...(joinConflicts.length
+          ? [
+              "",
+              "Places where two parts met:",
+              ...joinConflicts.map((c) => `- ${onOneLine(c.file)} (parts ${nameFiles(c.parts)}; ${c.kind}): ${onOneLine(c.resolution)}`),
+            ]
+          : []),
+        ...(unreviewed.size
+          ? ["", "Changed after the parts' own reviews, review each one in full:", ...[...unreviewed].map((file) => `- ${onOneLine(file)}`)]
+          : []),
+        ...formatChecks(checks),
+        ...formatWeakenedTests(weakenedTests),
+        ...formatStray(withoutDoubles(strays)),
+        ...findingRulesBlock([]),
+        ...formatAttachedSkillsBlock(run.reviewSkills, repoSnapshot.skillsRoot),
+      ].join("\n");
+      reviewRounds += 1;
+      const reviewed = yield* withinSub(
+        reviewer,
+        agent.try(
+          `review-merged-${round}`,
+          thread !== undefined
+            ? { thread, brief, returns: GateReviewResult, timeout: "45 minutes" }
+            : {
+                project: run.payload.project,
+                model: reviewer,
+                workspace: { type: "root" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                title: `${reviewer.model} Fit Review #${round}: ${run.shortTitle}`,
+                brief,
+                returns: GateReviewResult,
+                timeout: "45 minutes",
+              },
+        ),
+      );
+      if (reviewed.outcome !== "done") {
+        broken = `its agent review-merged-${round} failed: ${onOneLine(reviewed.reason)}`;
+        break;
+      }
+      thread = reviewed.thread;
+      const review = reviewed.value;
+      reviewSummary = review.summary;
+      let changedSince: string[] = [];
+      if (before) {
+        changedSince = yield* step(
+          `files-after-review-merged-${round}`,
+          { returns: Schema.Array(Schema.String) },
+          Effect.promise(async () => {
+            const now = await checkoutFiles(before.dir);
+            const names = await namesChanged(before.dir, before.state, now);
+            // A check that writes files leaves the parent folder other than what was checked.
+            const sinceChecks = checks.filesHash !== "" && filesHash(now) !== checks.filesHash;
+            return sinceChecks && names.length === 0 ? ["which files is not known: after the checks ran"] : names;
+          }),
+        );
+      }
+      yield* lookAtProject(`after-review-merged-${round}`, `gate review ${round}`);
+      gateFindings = applyChecksV9(review as ReviewV9T, checks).findings;
+      const failedChecks = checks.state === "failed" || (checks.state === "not_run" && approved.commands.length > 0);
+      unmet = [
+        checks.state === "failed" ? "the approved checks do not pass on the merged result" : "",
+        checks.state === "not_run" && approved.commands.length > 0 ? "the approved checks could not run" : "",
+        changedSince.length > 0 ? `files changed during the gate (${nameFiles(changedSince)})` : "",
+        review.verdict !== "approved" ? "the review of how the parts fit still requests changes" : "",
+      ].filter(Boolean);
+      if (unmet.length === 0) {
+        gateFindings = [];
+        break;
+      }
+      // Another round would take the changed files as what it starts from, and pass them.
+      if (changedSince.length > 0) break;
+      if (round < MAX_MERGED_REVIEW_ROUNDS && (review.verdict !== "approved" || failedChecks)) {
+        const byPart = new Map<string, GateFindingT[]>();
+        for (const finding of review.findings) {
+          const id = ownerOf(finding.part).part.id;
+          byPart.set(id, [...(byPart.get(id) ?? []), finding]);
+        }
+        if (checks.state === "failed") {
+          const command = checks.runs.find((r) => !r.passed)?.command ?? "";
+          const id = waitingFor(command);
+          if (!byPart.has(id)) byPart.set(id, []);
+        }
+        for (const id of mergedIds.filter((each) => byPart.has(each))) {
+          if (!halted()) yield* fix(builtParts.get(id)!, byPart.get(id)!, checks);
+        }
+      }
+    }
+    checkRetries += retries;
+    if (halted()) {
+      unmet = [
+        ...new Set([
+          ...unmet,
+          checks.state === "failed" ? "the approved checks do not pass on the merged result" : "",
+          dirty.length > 0 ? `files changed during the gate (${nameFiles(dirty)})` : "",
+          stopped !== null ? `the user answered stop to a fix: ${onOneLine(stopped)}` : "",
+          broken !== null ? `technical stop: ${broken}` : "",
+        ]),
+      ].filter(Boolean);
+    }
+  }
+
+  const holder = merged as MergedT | null;
+  // Once more, every merged part's worktree: what changed there since it was taken is named. In the folder that is
+  // delivered it also means that these are not the reviewed files.
+  if (holder) {
+    const since = yield* step(
+      "merged-worktrees",
+      { returns: Schema.Array(Schema.Struct({ id: Schema.String, files: Schema.Array(Schema.String) })) },
+      Effect.promise(() =>
+        Promise.all(
+          mergedIds.map(async (id) => {
+            const dir = builtParts.get(id)!.result.workingDir;
+            const commit = isSamePath(dir, holder.dir) ? holder.commit : held.get(id)!;
+            return { id, files: await namesBetween(dir, commit, await snapshotWorktree(dir, commit)) };
+          }),
+        ),
+      ),
+    );
+    for (const { id, files } of since) {
+      if (files.length === 0) continue;
+      strays.push({ during: "the gate", folder: `part ${onOneLine(id)}'s worktree`, files });
+      if (isSamePath(builtParts.get(id)!.result.workingDir, holder.dir)) {
+        unmet = [...unmet, `files changed after the last review (${nameFiles(files)})`];
+      }
+    }
+  }
+  const changedFiles = holder
+    ? yield* step("merged-files", { returns: Schema.Array(Schema.String) }, Effect.promise(() => namesBetween(holder.dir, base, holder.commit)))
+    : [];
+  const list = outcomeList();
+  const ids = list.filter((o) => o.status === "merged").map((o) => o.id);
+  const strayChanges = withoutDoubles(strays);
+  if (strayChanges.length > 0) addTag("stray-changes");
+  yield* tags(runTags);
+  return {
+    notApprovedReason: unmet.length > 0 ? unmet.join(" and ") : null,
+    finalChecks: checks,
+    finalReview: { verdict: "approved" as const, summary: reviewSummary, findings: [...openFindings, ...gateFindings] },
+    workingDir: holder?.dir ?? list.find((o) => o.workingDir)?.workingDir ?? "",
+    build: {
+      summary: ids.map((id) => `Part ${id}: ${builtParts.get(id)!.result.summary}`).join("\n"),
+      changedFiles,
+      checksRun: ids.flatMap((id) => builtParts.get(id)!.result.checksRun),
+    },
+    consultsUsed,
+    reviewRounds,
+    checkRetries,
+    weakenedTests,
+    repeatedRules: [...repeatedRules],
+    premiseChecks,
+    outgrewSmall: run.outgrewAtPlanning,
+    neonOptionsUsed,
+    runTags,
+    parts: list,
+    joinConflicts,
+    buildNotes,
+    strayChanges,
+  };
+});
+
+/** What the parent knows of a part whose run ended without a result. */
+function endedEarly(reason: string): PartResultT {
+  return {
+    status: "not_approved",
+    reason: onOneLine(reason),
+    workingDir: "",
+    thread: "",
+    summary: "",
+    checksRun: [],
+    findings: [],
+    checksState: "not_run",
+    waited: [],
+    consultsUsed: 0,
+    reviewRounds: 0,
+    checkRetries: 0,
+    premiseChecks: 0,
+    repeatedRules: [],
+    neonOptionsUsed: 0,
+    strayChanges: [],
+    covered: "",
+  };
+}
+
+function definePlanBuildReviewV9(version: number, reviewerOrder: readonly ReviewerId[], parallel = false) {
   return workflow(
     "plan-build-review",
     {
       version,
       payload: PayloadV6,
-      returns: WorkflowOutputV9,
+      returns: parallel ? WorkflowOutputV10 : WorkflowOutputV9,
       asks: {
         planApproval: "Approve verified plan?",
         escalation: "Resolve pipeline blocker?",
@@ -3731,19 +6117,24 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       }
 
       // shortcut: runs in a linked environment still resolve from this machine's local catalog, upgrade by passing the remote orchestrator_capabilities.
+      // Version 10 also stores the builders that can work at the same time.
+      const resolveModels = async <T>(from: (cast: ResolvedCastV7) => T) => {
+        const cast = await runResolveCast();
+        return { ...from(cast), ...(parallel ? workersOf(cast) : {}) };
+      };
       const resolveAllModels = (stepName: string) =>
         step(
           stepName,
-          { returns: ResolvedModelsV7 },
-          Effect.promise(async () => modelsFromResolution(await runResolveCast(), payload.factCheckModel)),
+          { returns: parallel ? ResolvedModelsV10 : ResolvedModelsV7 },
+          Effect.promise(() => resolveModels((cast) => modelsFromResolution(cast, payload.factCheckModel))),
         );
       let models: ResolvedModelsV9T =
         payload.depth === "small"
           ? yield* step(
               "resolve-models",
-              { returns: ResolvedModelsV9 },
-              Effect.promise(async () =>
-                modelsForShortPath(await runResolveCast(), payload.factCheckModel, (payload.maxPlanRounds ?? 0) >= 1),
+              { returns: parallel ? ResolvedShortModelsV10 : ResolvedModelsV9 },
+              Effect.promise(() =>
+                resolveModels((cast) => modelsForShortPath(cast, payload.factCheckModel, (payload.maxPlanRounds ?? 0) >= 1)),
               ),
             )
           : yield* resolveAllModels("resolve-models");
@@ -3826,7 +6217,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
 
       let shortPlan: ShortPlanT | undefined;
       let shortThread: string | undefined;
-      let outgrewSmall: string | null = null;
+      let outgrewAtPlanning: string | null = null;
       if (payload.depth === "small") {
         const shortStep = yield* withinSub(
           models.opus,
@@ -3851,7 +6242,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         } else {
           // Nothing is built from the short plan. A role that is missing now pauses the run here.
           models = yield* resolveAllModels("resolve-models-full");
-          outgrewSmall = `At planning, ${reason}. Scouts and a full plan were added.`;
+          outgrewAtPlanning = `At planning, ${reason}. Scouts and a full plan were added.`;
         }
       }
 
@@ -3896,9 +6287,10 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       else if (payload.depth === "small") depth = DEPTH_RANK[estimated] > DEPTH_RANK.medium ? estimated : "medium";
       const defaults = DEPTH_DEFAULTS[depth];
       const maxPlanRounds = clamp(payload.maxPlanRounds ?? defaults.planRounds, 0, 5);
-      let maxReviewRounds = clamp(payload.maxReviewRounds ?? defaults.reviewRounds, 1, 5);
-      let reviewers = reviewerOrder.slice(0, defaults.reviewerCount);
-      if (reviewers.includes("neon") && models.neonReviewerError) {
+      const plannedReviewRounds = clamp(payload.maxReviewRounds ?? defaults.reviewRounds, 1, 5);
+      const firstReviewers = reviewerOrder.slice(0, defaults.reviewerCount);
+      if (firstReviewers.includes("neon") && models.neonReviewerError) {
+        if (parallel) yield* tags(["plan-build-review", `v${version}`, `depth-${depth}`, TECHNICAL_STOP]);
         return yield* stop(models.neonReviewerError);
       }
       const reviewerModels = { sol: models.sol, neon: models.neonReviewer };
@@ -3906,7 +6298,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       const warningTags = castWarnings.length > 0 ? ["cast-warning"] : [];
       const uncheckedTags = approved.commands.length === 0 ? ["no-approved-checks"] : [];
       const unwatchedTags = firstFiles === null ? ["read-only-not-checked"] : [];
-      let runTags = ["plan-build-review", `v${version}`, `depth-${depth}`, ...reviewers, ...warningTags, ...uncheckedTags, ...unwatchedTags];
+      let runTags = ["plan-build-review", `v${version}`, `depth-${depth}`, ...firstReviewers, ...warningTags, ...uncheckedTags, ...unwatchedTags];
       yield* tags(runTags);
 
       let plan: PlanT;
@@ -3967,14 +6359,11 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
           models.opus,
           agent("plan-synthesize-opus", {
             thread: opusThread,
-            brief: buildOpusPlanSynthesizeBriefV5(
-              payload.task,
-              opusDraftStep.value,
-              initialNeonOptions,
-              planSkills,
-              repoSnapshot,
-            ),
-            returns: PlanResult,
+            brief: [
+              buildOpusPlanSynthesizeBriefV5(payload.task, opusDraftStep.value, initialNeonOptions, planSkills, repoSnapshot),
+              ...(parallel ? SPLIT_PLAN_BLOCK : []),
+            ].join("\n"),
+            returns: parallel ? PlanResultV10 : PlanResult,
             timeout: "30 minutes",
           }),
         );
@@ -3991,6 +6380,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         blockingIssues: [],
         suggestions: [],
         couldNotVerify: [],
+        ...(parallel ? { splitSafe: true, splitProblem: "" } : {}),
       };
 
       // ── Stage 1c: Codex Fact-Check Loop ──────────────────────────────────────
@@ -4008,8 +6398,11 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             interactionMode: "default",
             ...(defaultEnv ? { environment: defaultEnv } : {}),
             title: `${factModel.model} Fact-Check #${round}: ${shortTitle}`,
-            brief: buildFactCheckBriefV5(payload.task, plan, round, pickSkills("check"), repoSnapshot, factModel.model),
-            returns: FactCheckResult,
+            brief: [
+              buildFactCheckBriefV5(payload.task, plan, round, pickSkills("check"), repoSnapshot, factModel.model),
+              ...(parallel && !shortPlan ? formatSplitAudit(plan as PlanV10T) : []),
+            ].join("\n"),
+            returns: parallel && !shortPlan ? FactCheckResultV10 : FactCheckResult,
             timeout: "30 minutes",
           }),
         );
@@ -4049,8 +6442,14 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             models.opus,
             agent(`plan-revise-${round}`, {
               thread: opusThread,
-              brief: buildOpusFactReviseBriefV5(factCheck, roundOptions, round, planSkills, repoSnapshot, factModel.model),
-              returns: PlanResult,
+              brief: [
+                buildOpusFactReviseBriefV5(factCheck, roundOptions, round, planSkills, repoSnapshot, factModel.model),
+                ...(parallel && !shortPlan ? SPLIT_PLAN_BLOCK : []),
+                ...(parallel && !shortPlan && !(factCheck as FactCheckV10T).splitSafe
+                  ? [`The fact-checker judged the split unsafe: ${onOneLine((factCheck as FactCheckV10T).splitProblem)}`]
+                  : []),
+              ].join("\n"),
+              returns: parallel && !shortPlan ? PlanResultV10 : PlanResult,
               timeout: "30 minutes",
             }),
           );
@@ -4076,6 +6475,36 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         }
       }
 
+      // ── Version 10: can several builders work at the same time? ──────────────
+
+      const parts: readonly PartT[] = parallel ? ((plan as PlanV10T).parts ?? []) : [];
+      let oneWorkerReason: string | null = null;
+      if (parallel) {
+        const reason = () =>
+          whyOneWorker({
+            depth,
+            useWorktree,
+            linked: Boolean(buildEnv || defaultEnv),
+            isGitRepo: repoSnapshot.isGitRepo,
+            workers: models.workers?.length ?? 1,
+            factCheckRounds,
+            factCheck: factCheck as FactCheckV10T,
+            plan: plan as PlanV10T,
+          });
+        oneWorkerReason =
+          parts.length === 0
+            ? reason()
+            : yield* step(
+                "split-decision",
+                { returns: Schema.NullOr(Schema.String) },
+                Effect.promise(async () => reason() ?? (await whyNoTreeMerge(repoSnapshot.targetDir))),
+              );
+      }
+      const workersUsed =
+        parallel && oneWorkerReason === null
+          ? Math.min(models.workers!.length, parts.filter((part) => part.dependsOn.length === 0).length)
+          : 1;
+
       // ── Optional Human Plan Approval Gate ────────────────────────────────────
 
       if (payload.requirePlanApproval) {
@@ -4090,6 +6519,13 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
             verificationCommands: plan.verificationCommands,
             factCheckVerdict: factCheck.verdict,
             factCheckSummary: factCheck.summary,
+            ...(parallel
+              ? {
+                  parts: parts.map(({ id, title, files, dependsOn }) => ({ id, title, files, dependsOn })),
+                  workers: workersUsed,
+                  oneWorkerReason,
+                }
+              : {}),
           },
           timeout: "2 days",
         });
@@ -4114,547 +6550,126 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         suggestions: factCheck.suggestions,
       };
 
-      let consultsUsed = 0;
-      let blockedCount = 0;
-      // Every file a hand-in names, for where the checkout cannot be counted.
-      const reportedFiles = new Set<string>();
-      const noteReported = () => build.changedFiles.forEach((file) => reportedFiles.add(file));
-
-      // In the project folder, what is changed now is not the builder's work, unless the builder changes it again.
-      const changedBefore =
-        depth === "small" && !useWorktree && !buildEnv && repoSnapshot.isGitRepo
-          ? yield* step(
-              "files-before-build",
-              { returns: Schema.NullOr(FilesSince) },
-              Effect.promise(() => filesChangedSince(repoSnapshot.targetDir, repoSnapshot.headSha)),
-            )
+      // Files that change where no builder was meant to change them. Only version 10 looks; nothing is undone.
+      const strays: StrayT[] = [];
+      const shared = {
+        runId: run.id,
+        version,
+        payload,
+        depth,
+        useWorktree,
+        worktreeBaseRef,
+        buildWorkspace,
+        buildEnv,
+        defaultEnv,
+        shortTitle,
+        maxConsults,
+        models,
+        castNote,
+        repoSnapshot,
+        approved,
+        plan,
+        numberedPlan,
+        verificationSummary,
+        workSkills,
+        reviewSkills,
+        planSkills,
+        pickSkills,
+        opusThread,
+        reviewerOrder,
+        reviewerModels,
+        plannedReviewRounds,
+        firstReviewers,
+        outgrewAtPlanning,
+        runTags,
+        watch: parallel && !buildEnv && repoSnapshot.isGitRepo ? strayWatch(strays) : null,
+        folderLabel: "builder's checkout",
+        endsOnStop: false,
+        isolated: false,
+        tagTechnicalStops: parallel,
+        judge: judgeWhole,
+        reviewBlock: () => formatStray(strays),
+      };
+      const split =
+        parallel && oneWorkerReason === null
+          ? yield* buildInParts({
+              run: shared,
+              plan: plan as PlanV10T,
+              verification: verificationSummary,
+              workers: models.workers!,
+              extraSkills: payload.extraSkills ?? [],
+            })
           : null;
-
-      const buildStep = yield* withinSub(
-        models.sonnet,
-        agent("build-start", {
-          project: payload.project,
+      const result =
+        split ??
+        (yield* buildAndReview({
+          ...shared,
+          suffix: "",
           model: models.sonnet,
-          workspace: buildWorkspace,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          ...(buildEnv ? { environment: buildEnv } : {}),
-          title: `${models.sonnet.model} Build: ${shortTitle}`,
+          threadTitle: `${models.sonnet.model} Build: ${shortTitle}`,
           brief: [
             buildSonnetStartBrief(payload.task, numberedPlan, verificationSummary, maxConsults, repoSnapshot, useWorktree, approved.commands),
             ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
           ].join("\n"),
-          returns: BuildStepResult,
-          timeout: "2 hours",
-        }),
-      );
+        }));
+      let finalTags = result.runTags;
+      if (!split && strays.length > 0) {
+        finalTags = [...finalTags, "stray-changes"];
+        yield* tags(finalTags);
+      }
 
-      const sonnetThread = buildStep.thread;
-      let build = buildStep.value;
-
-      const trustedCheckout = () =>
-        resolveTrustedCheckoutDir({
-          projectRef: payload.project,
-          useWorktree,
-          sonnetThread,
-          reportedWorkingDir: build.workingDir,
-        });
-
-      const captureCheckoutSnapshotV9 = (stepName: string, heading: string, phaseLabel: string) =>
-        step(
-          stepName,
-          { returns: RepoSnapshotV5 },
-          Effect.promise(async () => {
-            if (buildEnv) {
-              const req: SnapshotRequest = {
-                targetDir: build.workingDir.trim(),
-                heading,
-                includeRepoOverview: false,
-                t3Metadata: `run=${run.id}, version=v${version}, ${phaseLabel}, env=${buildEnv}, workspace=${useWorktree ? "worktree" : "root"}${castNote()}`,
-                maxDigestChars: MAX_REVIEW_DIGEST_CHARS,
-                checkoutVerified: false,
-                warning: `Remote linked environment (${buildEnv}) active; inspect ${build.workingDir} on that environment.`,
-              };
-              const empty = createEmptySnapshotData(req, repoSnapshot.codeModeScript);
-              return {
-                ...empty,
-                digest: formatSnapshotDigest(empty, req.heading, req.maxDigestChars),
-                skillsRoot: repoSnapshot.skillsRoot,
-                availableSkills: repoSnapshot.availableSkills,
-              };
-            }
-            const trusted = await trustedCheckout();
-            const pinnedBaseSha = useWorktree
-              ? repoSnapshot.baseRefSha || repoSnapshot.headSha || undefined
-              : repoSnapshot.headSha || undefined;
-            const snap = await collectRepoSnapshot({
-              targetDir: trusted.targetDir,
-              heading,
-              includeRepoOverview: false,
-              t3Metadata: `run=${run.id}, version=v${version}, ${phaseLabel}, workspace=${useWorktree ? "worktree" : "root"}${castNote()}`,
-              maxDigestChars: MAX_REVIEW_DIGEST_CHARS,
-              checkoutVerified: trusted.checkoutVerified,
-              baseSha: pinnedBaseSha,
-              baseRef: useWorktree ? worktreeBaseRef : undefined,
-              warning: trusted.warning,
-            });
-            return {
-              ...snap,
-              skillsRoot: repoSnapshot.skillsRoot,
-              availableSkills: repoSnapshot.availableSkills,
-            };
-          }),
-        );
-
-      const resolveConsultLoopV9 = Effect.fn(function* (phaseTag: string, fallbackSnapshot?: RepoSnapshotV5T) {
-        let latestSnapshot = fallbackSnapshot ?? repoSnapshot;
-        noteReported();
-        // Every hand-in passes here, and only "done" gets out: a question that stays open counts as blocked.
-        while (!isDone(build)) {
-          while (build.status === "consult_opus" && consultsUsed < maxConsults) {
-            consultsUsed += 1;
-            const remaining = maxConsults - consultsUsed;
-
-            const consultSnapshot = yield* captureCheckoutSnapshotV9(
-              `consult-snapshot-${consultsUsed}`,
-              "Pre-Fetched Mid-Build Diff Snapshot",
-              `consult=${consultsUsed}`,
-            );
-            latestSnapshot = consultSnapshot;
-
-            let neonConsultOptions: NeonOptionsT | undefined;
-            if (models.neonOptions) {
-              const neonConsultAttempt = yield* withinSub(
-                models.neonOptions,
-                agent.try(`consult-neon-${consultsUsed}`, {
-                  project: payload.project,
-                  model: models.neonOptions,
-                  workspace: { type: "root" },
-                  runtimeMode: "full-access",
-                  interactionMode: "default",
-                  ...(defaultEnv ? { environment: defaultEnv } : {}),
-                  title: `${models.neonOptions.model} Options for Consult #${consultsUsed}: ${shortTitle}`,
-                  brief: buildNeonConsultOptionsBriefV5(build, consultsUsed, pickSkills("options"), consultSnapshot),
-                  returns: NeonOptionsResult,
-                  timeout: "20 minutes",
-                }),
-              );
-              if (neonConsultAttempt.outcome === "done") {
-                neonConsultOptions = neonConsultAttempt.value;
-                neonOptionsUsed += 1;
-              }
-            }
-
-            const consultStep = yield* withinSub(
-              models.opus,
-              agent(`consult-opus-${consultsUsed}`, {
-                thread: opusThread,
-                brief: buildOpusConsultWithNeonBriefV5(
-                  build,
-                  neonConsultOptions,
-                  consultsUsed,
-                  remaining,
-                  planSkills,
-                  consultSnapshot,
-                ),
-                returns: OpusConsultResult,
-                timeout: "30 minutes",
-              }),
-            );
-
-            const resumeStep = yield* withinSub(
-              models.sonnet,
-              agent(`build-resume-${consultsUsed}`, {
-                thread: sonnetThread,
-                brief: [
-                  buildSonnetResumeBrief(consultStep.value, remaining, consultSnapshot),
-                  ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
-                ].join("\n"),
-                returns: BuildStepResult,
-                timeout: "2 hours",
-              }),
-            );
-            build = resumeStep.value;
-          }
-
-          if (build.status === "consult_opus") {
-            const finalizeBrief = [
-              "Opus consultation budget is exhausted. If you can make a safe, clean choice yourself, finish all edits and verification checks, and submit `status: \"done\"`.",
-              BLOCKED_RULE,
-              ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
-              ...formatSnapshotBlock(latestSnapshot),
-            ].join("\n");
-            const finalizeStep = yield* withinSub(
-              models.sonnet,
-              agent(`build-finalize-${phaseTag}${blockedCount > 0 ? `-${blockedCount}` : ""}`, {
-                thread: sonnetThread,
-                brief: finalizeBrief,
-                returns: BuildStepResult,
-                timeout: "1 hour",
-              }),
-            );
-            build = finalizeStep.value;
-          }
-
-          if (!isDone(build)) {
-            blockedCount += 1;
-            const reason = build.blockedReason?.trim() || build.consultQuestion?.trim() || build.summary;
-            const decision = yield* ask(`build-blocked-${blockedCount}`, {
-              kind: "escalation",
-              title: `The builder is blocked: ${truncateText(reason, MAX_ASK_TITLE_CHARS).text}`,
-              choices: ["continue", "stop"],
-              data: { reason, buildSummary: build.summary, workingDir: build.workingDir, changedFiles: build.changedFiles },
-              timeout: "2 days",
-            });
-            if (Option.isNone(decision) || decision.value.choice !== "continue") {
-              return yield* stop(`stopped: the builder is blocked: ${reason}`);
-            }
-            const unblockStep = yield* withinSub(
-              models.sonnet,
-              agent(`build-unblock-${blockedCount}`, {
-                thread: sonnetThread,
-                brief: buildSonnetUnblockBrief(decision.value.reason, reason),
-                returns: BuildStepResult,
-                timeout: "2 hours",
-              }),
-            );
-            build = unblockStep.value;
-          }
-        }
-        noteReported();
-      });
-
-      yield* resolveConsultLoopV9("initial");
-
-      // ── Stage 3: Checks, Codex Sol Review (plus Neon on "large" or a grown job) & Bounded Fix Loop ─
-
-      const reviewThreads: Partial<Record<ReviewerId, typeof opusThread>> = {};
-      const reviewEnv = buildEnv;
-
-      const runChecksV9 = (stepName: string) =>
-        step(
-          stepName,
-          { returns: ChecksResult },
-          Effect.promise(async (): Promise<ChecksT> => {
-            const notRun = (reason: string): ChecksT => ({
-              state: "not_run",
-              reason,
-              workingDir: "",
-              commit: "",
-              filesHash: "",
-              runs: [],
-            });
-            if (buildEnv) return notRun(`The build is in the linked environment ${buildEnv}. Checks only run on this machine.`);
-            if (approved.commands.length === 0) return notRun(whyNoneApproved(approved, plan.verificationCommands));
-            if (!repoSnapshot.isGitRepo) {
-              return notRun("The project is not in a git repository, so the workflow cannot tell which files a check covered.");
-            }
-            const trusted = await trustedCheckout();
-            if (!trusted.checkoutVerified) {
-              return notRun(`The builder's checkout could not be verified, so nothing was run in it. ${trusted.warning ?? ""}`.trim());
-            }
-            const result = await runApprovedChecks(approved.commands, trusted.targetDir, approved.projectDir);
-            return { ...result, reason: onOneLine(result.reason) };
-          }),
-        );
-
-      const checksCouldNotRun = (result: ChecksT) => result.state === "not_run" && approved.commands.length > 0;
-
-      const countChangedV9 = (round: number, snapshot: RepoSnapshotV5T) =>
-        step(
-          `changed-files-${round}`,
-          { returns: Schema.NullOr(Schema.Number) },
-          Effect.promise(async () => {
-            const readable = !buildEnv && snapshot.checkoutVerified && snapshot.dirExists && snapshot.isGitRepo;
-            if (!readable || (!useWorktree && changedBefore === null)) return null;
-            const now = await filesChangedSince(snapshot.targetDir, snapshot.diffBase);
-            return now && countDifferences(changedBefore ?? [], now);
-          }),
-        );
-
-      const scanV9 = (round: number, snapshot: RepoSnapshotV5T) =>
-        step(
-          `weakened-tests-${round}`,
-          { returns: WeakenedTests },
-          Effect.promise(async (): Promise<WeakenedTestsT> => {
-            if (buildEnv) return notScanned(`The build is in the linked environment ${buildEnv}.`);
-            if (!snapshot.checkoutVerified || !snapshot.dirExists) return notScanned("The builder's checkout could not be verified.");
-            if (!snapshot.isGitRepo) return notScanned("The project is not in a git repository.");
-            if (!snapshot.diffBase) return notScanned("There is no commit to compare with.");
-            // Only advice, so a failure is a result: a failed step would pause the run.
-            try {
-              return await scanWeakenedTests(snapshot.targetDir, snapshot.diffBase);
-            } catch (error) {
-              return notScanned(error instanceof Error ? error.message : String(error));
-            }
-          }),
-        );
-
-      const runReviewV9 = (reviewer: ReviewerId, round: number, reviewSnapshot: RepoSnapshotV5T, checks: ChecksT) => {
-        const model = reviewerModels[reviewer];
-        const thread = reviewThreads[reviewer];
-        const name = `review-${reviewer}-${round}`;
-        const skillsBlock = formatAttachedSkillsBlock(reviewSkills, repoSnapshot.skillsRoot);
-        return withinSub(
-          model,
-          thread !== undefined
-            ? agent(name, {
-                thread,
-                brief: [
-                  buildReReviewBrief(build, checks, round, useWorktree, reviewSnapshot),
-                  ...findingRulesBlock([...raised.keys()]),
-                  ...formatWeakenedTests(weakenedTests),
-                  ...skillsBlock,
-                ].join("\n"),
-                returns: CodeReviewResultV9,
-                timeout: "45 minutes",
-              })
-            : agent(name, {
-                project: payload.project,
-                model,
-                workspace: { type: "root" },
-                runtimeMode: "full-access",
-                interactionMode: "default",
-                ...(reviewEnv ? { environment: reviewEnv } : {}),
-                title: `${model.model} Review #${round}: ${shortTitle}`,
-                brief: [
-                  buildReviewBrief(model.model, payload.task, numberedPlan, build, checks, round, useWorktree, reviewSnapshot),
-                  ...findingRulesBlock([...raised.keys()]),
-                  ...formatWeakenedTests(weakenedTests),
-                  ...skillsBlock,
-                ].join("\n"),
-                returns: CodeReviewResultV9,
-                timeout: "45 minutes",
-              }),
-        );
-      };
-
-      let reviewRounds = 0;
-      let review: ReviewV9T | undefined;
-      // The reviewers' own findings by rule, from the rounds done so far.
-      const raised = new Map<string, FindingV9T[]>();
-      const repeatedRules = new Set<string>();
-      let premiseChecks = 0;
-      let checks: ChecksT | undefined;
-      let deliveredDir = "";
-      let reviewersObject = false;
-      // Said in the result when files changed under the last round.
-      let filesChanged: string | null = null;
-      let checkRetries = 0;
-      let weakenedTests = notScanned("No review round ran.");
-
-      const output = (finalReview: ReviewV9T, finalChecks: ChecksT, notApprovedReason: string | null = null) => ({
-        status: notApprovedReason ? "not_approved" : finalChecks.state === "passed" ? "completed" : "completed_unchecked",
-        approved: notApprovedReason === null,
-        notApprovedReason,
+      // T3 shows a run that was not approved as completed, so its title and a tag say what the result is.
+      if (result.notApprovedReason) {
+        yield* title(`NOT APPROVED: ${runTitle}`);
+        yield* tags([...finalTags, "not-approved"]);
+      }
+      return {
+        status: result.notApprovedReason
+          ? "not_approved"
+          : result.finalChecks.state === "passed"
+            ? "completed"
+            : "completed_unchecked",
+        approved: result.notApprovedReason === null,
+        notApprovedReason: result.notApprovedReason,
         depth,
-        workingDir: deliveredDir || build.workingDir,
+        workingDir: result.workingDir,
         planSummary: plan.summary,
-        buildSummary: build.summary,
-        reviewSummary: finalReview.summary,
+        buildSummary: result.build.summary,
+        reviewSummary: result.finalReview.summary,
         scoutsCompleted: scouts.length,
         planRounds: factCheckRounds,
-        consultsUsed,
-        reviewRounds,
-        checkRetries,
-        weakenedTests,
-        changedFiles: build.changedFiles,
-        checks: finalChecks,
-        builderReportedChecks: build.checksRun,
-        openFindings: finalReview.findings,
-        repeatedRules: [...repeatedRules],
-        premiseChecks,
-        outgrewSmall,
+        consultsUsed: result.consultsUsed,
+        reviewRounds: result.reviewRounds,
+        checkRetries: result.checkRetries,
+        weakenedTests: result.weakenedTests,
+        changedFiles: result.build.changedFiles,
+        checks: result.finalChecks,
+        builderReportedChecks: result.build.checksRun,
+        openFindings: result.finalReview.findings,
+        repeatedRules: result.repeatedRules,
+        premiseChecks: result.premiseChecks,
+        outgrewSmall: result.outgrewSmall,
         factCheckRounds,
-        neonOptionsUsed,
+        neonOptionsUsed: neonOptionsUsed + result.neonOptionsUsed,
         attachedSkillsCount: attachedSkillSet.size,
-      });
-
-      for (let round = 1; round <= maxReviewRounds; round++) {
-        reviewRounds = round;
-
-        let roundChecks = yield* runChecksV9(`checks-${round}`);
-        while (roundChecks.state === "failed" && checkRetries < MAX_CHECK_RETRIES) {
-          checkRetries += 1;
-          const retryStep = yield* withinSub(
-            models.sonnet,
-            agent(`build-check-fix-${checkRetries}`, {
-              thread: sonnetThread,
-              brief: [
-                buildCheckFixBriefV9(roundChecks, maxConsults - consultsUsed),
-                ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
-              ].join("\n"),
-              returns: BuildStepResult,
-              timeout: "2 hours",
-            }),
-          );
-          build = retryStep.value;
-          yield* resolveConsultLoopV9(`check-fix-${checkRetries}`);
-          roundChecks = yield* runChecksV9(`checks-${round}-retry-${checkRetries}`);
-        }
-
-        // Before the snapshot that the reviewers get: a file that changes after this one was not reviewed.
-        const reviewed = yield* step(
-          `files-before-review-${round}`,
-          { returns: Schema.NullOr(Schema.Struct({ dir: Schema.String, state: StoredFiles })) },
-          Effect.promise(async () => {
-            if (buildEnv) return null;
-            const trusted = await trustedCheckout();
-            const dir = roundChecks.filesHash ? roundChecks.workingDir : trusted.checkoutVerified ? trusted.targetDir : "";
-            const state = dir ? await storeFilesInGit(dir) : null;
-            return state && { dir, state };
-          }),
-        );
-
-        const reviewSnapshot = yield* captureCheckoutSnapshotV9(
-          `review-snapshot-${round}`,
-          "Pre-Fetched Review Diff Snapshot",
-          `reviewRound=${round}`,
-        );
-
-        deliveredDir = reviewSnapshot.targetDir;
-
-        // A small job that grew gets the second reviewer and the review settings of a large one, once.
-        if (depth === "small" && outgrewSmall === null) {
-          const counted = yield* countChangedV9(round, reviewSnapshot);
-          const size = counted ?? reportedFiles.size;
-          if (size > SMALL_MAX_FILES) {
-            const how =
-              counted === null
-                ? `the builder reported ${size} changed files (the checkout could not be counted here)`
-                : `${size} files changed`;
-            maxReviewRounds = clamp(payload.maxReviewRounds ?? DEPTH_DEFAULTS.large.reviewRounds, 1, 5);
-            let added = "A second reviewer and the review settings of a large job were added.";
-            if (models.neonReviewerError) {
-              // The work is built: go on with one reviewer rather than lose it.
-              added = `The second reviewer could not be added: ${models.neonReviewerError}. The review rounds of a large job apply.`;
-              runTags = [...runTags, "no-second-reviewer"];
-            } else {
-              reviewers = reviewerOrder.slice(0, DEPTH_DEFAULTS.large.reviewerCount);
-              runTags = [...runTags, ...reviewers.filter((reviewer) => !runTags.includes(reviewer))];
+        ...(parallel
+          ? {
+              workersUsed,
+              oneWorkerReason,
+              parts: split?.parts ?? [],
+              joinConflicts: split?.joinConflicts ?? [],
+              buildNotes: [
+                ...(models.workerProblems ?? []).map((problem) => `A worker is left out: ${onOneLine(problem)}`),
+                ...(split?.buildNotes ?? []),
+              ],
+              strayChanges: split?.strayChanges ?? withoutDoubles(strays),
             }
-            outgrewSmall = `Before review, ${how}, more than ${SMALL_MAX_FILES}. ${added}`;
-            yield* tags(runTags);
-          }
-        }
-
-        weakenedTests = yield* scanV9(round, reviewSnapshot);
-
-        const steps = yield* Effect.all(
-          reviewers.map((reviewer) => runReviewV9(reviewer, round, reviewSnapshot, roundChecks)),
-          { concurrency: reviewers.length },
-        );
-        steps.forEach((stepResult, i) => {
-          reviewThreads[reviewers[i]] = stepResult.thread;
-        });
-
-        checks = roundChecks;
-        filesChanged = null;
-        let unreviewed = "";
-        if (reviewed) {
-          const after = yield* step(
-            `files-after-review-${round}`,
-            { returns: Schema.Struct({ names: Schema.Array(Schema.String), sinceChecks: Schema.Boolean }) },
-            Effect.promise(async () => {
-              const now = await checkoutFiles(reviewed.dir);
-              return {
-                names: await namesChanged(reviewed.dir, reviewed.state, now),
-                sinceChecks: roundChecks.filesHash !== "" && filesHash(now) !== roundChecks.filesHash,
-              };
-            }),
-          );
-          if (after.names.length > 0 || after.sinceChecks) {
-            const sentence = roundChecks.filesHash
-              ? "Files changed after the checks ran, so the checks and the review do not cover what is there now."
-              : "Files changed during the review, so the review does not cover what is there now.";
-            const names = nameFiles(after.names);
-            unreviewed = `${sentence} ${names ? `Changed: ${names}` : "Which files is not known."}`;
-            const when = roundChecks.filesHash ? "after the checks ran" : "during the review";
-            filesChanged = `files changed ${when}${names ? ` (${names})` : ""}`;
-            // The state of the checks stays what it was: they did not fail because of this.
-            if (roundChecks.filesHash) {
-              checks = { ...roundChecks, reason: [roundChecks.reason, unreviewed].filter(Boolean).join(" ") };
-            }
-          }
-        }
-        // mergeReviews keeps every field of a finding.
-        const merged = mergeReviews(
-          steps.map((stepResult, i) => ({ label: reviewerModels[reviewers[i]].model, review: stepResult.value })),
-        ) as ReviewV9T;
-        reviewersObject = merged.verdict !== "approved";
-        review = applyChecksV9(merged, roundChecks);
-        if (reviewed && unreviewed) {
-          const findings = [filesChangedFinding(reviewed.dir, unreviewed), ...review.findings];
-          review = { ...review, verdict: "changes_requested", findings };
-        }
-
-        const found = byRule(merged.findings);
-        const repeated = [...found.keys()].filter((rule) => raised.has(rule));
-        for (const [rule, findings] of found) raised.set(rule, [...(raised.get(rule) ?? []), ...findings]);
-        for (const rule of repeated) repeatedRules.add(rule);
-
-        if (review.verdict === "approved") {
-          // Another round cannot make them run.
-          if (checksCouldNotRun(checks)) break;
-          return output(review, checks);
-        }
-
-        if (round < maxReviewRounds) {
-          let premise: PremiseT | undefined;
-          // The lead's thread is in `defaultEnv`: from there it cannot read a build that is elsewhere.
-          if (repeated.length > 0 && buildEnv === defaultEnv) {
-            premiseChecks += 1;
-            const premiseStep = yield* withinSub(
-              models.opus,
-              agent(`premise-opus-${round}`, {
-                thread: opusThread,
-                brief: buildPremiseBriefV9(
-                  repeated,
-                  repeated.flatMap((rule) => raised.get(rule) ?? []),
-                  numberedPlan.acceptanceCriteria,
-                  build,
-                  useWorktree,
-                  reviewSnapshot,
-                ),
-                returns: PremiseResult,
-                timeout: "30 minutes",
-              }),
-            );
-            premise = premiseStep.value;
-          }
-          const fixStep = yield* withinSub(
-            models.sonnet,
-            agent(`build-fix-${round}`, {
-              thread: sonnetThread,
-              brief: [
-                buildFixBriefV9(review, checks, round, maxConsults - consultsUsed, premise, reviewSnapshot),
-                ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot),
-              ].join("\n"),
-              returns: BuildStepResult,
-              timeout: "2 hours",
-            }),
-          );
-          build = fixStep.value;
-          yield* resolveConsultLoopV9(`fix-${round}`, reviewSnapshot);
-        }
-      }
-
-      if (review === undefined || checks === undefined) {
-        return yield* stop("code review did not run");
-      }
-
-      // T3 shows this run as completed, so its title and a tag say what the result is.
-      const unmet = [
-        checks.state === "failed" ? "the approved checks do not pass" : "",
-        checksCouldNotRun(checks) ? "the approved checks could not run" : "",
-        filesChanged ?? "",
-        reviewersObject ? "reviewers still request changes" : "",
-      ].filter(Boolean);
-      yield* title(`NOT APPROVED: ${runTitle}`);
-      yield* tags([...runTags, "not-approved"]);
-      return output(review, checks, `${unmet.join(" and ")} after ${reviewRounds} round(s)`);
+          : {}),
+      };
     }),
   );
 }
 
-export default definePlanBuildReviewV9(9, ["sol", "neon"]);
+definePlanBuildReviewV9(9, ["sol", "neon"]);
+
+export default definePlanBuildReviewV9(10, ["sol", "neon"], true);
