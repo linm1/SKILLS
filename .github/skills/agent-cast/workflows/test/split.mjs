@@ -15,12 +15,12 @@ export const part = (id, files = [`${id}.txt`], dependsOn = []) => ({
 export const worker = (model, providerInstanceId = "test") => ({ providerInstanceId, model });
 
 /**
- * A medium run of version 10 in a worktree. Every builder thread gets a worktree of its own, which T3 records.
+ * A medium run of version 10, unless `version` says otherwise, in a worktree. Every builder thread gets a worktree of its own, which T3 records.
  * `run.does[key]` gets that folder and returns a hand-in, or changes to the usual one, or nothing. The key is the
  * step name, `part-<n>/<step>` for a step of a part's run. By default a part's builder writes the part's files.
  */
-export function splitRun(parts, { workers = 2, files = {} } = {}) {
-  const run = new Run({ workspace: "worktree", version: 10 });
+export function splitRun(parts, { workers = 2, files = {}, version = 10 } = {}) {
+  const run = new Run({ workspace: "worktree", version });
   run.payload.depth = "medium";
   // Git writes the merged files itself: without this they get the line endings of whoever runs the tests.
   git(run.project, "config", "core.autocrlf", "false");
