@@ -13,7 +13,7 @@ console.log('{"runId": "r1"}');
 "#;
 
 /// Every character that one of the shells acts on, and a command that would leave a file behind.
-const NASTY: &str = "say \"hi\" & echo x>injected.txt | more < in > out ^ %PATH% %% !x! 'one' `two` $(three) $four\r\nC:\\dir\\ \\\" \\\\\tend: 測試 é ü 🦀 ;,=() \\";
+const NASTY: &str = "say \"hi\" & echo x>injected.txt | more < in > out ^ %PATH% %% !x! 'one' `two` $(three) $four\r\nC:\\dir\\ \\\" \\\\\tend: \u{6e2c}\u{8a66} é ü 🦀 ;,=() \\";
 
 fn start(payload: &[u8], key: &str) -> (Sandbox, Out) {
     let sandbox = Sandbox::new();
@@ -110,14 +110,17 @@ fn a_bad_file_starts_nothing() {
 /// A payload is whole or refused, never cut: cmd.exe takes about 8,000 characters.
 #[test]
 fn a_long_payload_is_never_cut() {
-    for length in [7_000, 7_900, 8_100, 9_000, 40_000] {
-        let payload = json!({"task": "x".repeat(length)});
+    let plain = [7_000, 7_900, 8_100, 9_000, 40_000].map(|n| (n, "x".repeat(n)));
+    // A backslash takes six characters.
+    let coded = [1_200, 1_400].map(|n| (n * 6, "\\".repeat(n)));
+    for (length, task) in plain.into_iter().chain(coded) {
+        let payload = json!({"task": task});
         let (sandbox, out) = start(payload.to_string().as_bytes(), "k");
         match given(&sandbox) {
             Some(args) => assert_eq!(serde_json::from_str::<Value>(&args[7]).unwrap(), payload),
             None => assert_eq!(out.code, 1, "{length}"),
         }
-        assert!(length > 7_000 || out.code == 0, "{}", out.stderr);
+        assert!(length > 7_200 || out.code == 0, "{}", out.stderr);
         assert!(out.stderr.len() < 1_000, "the error repeats the payload");
     }
 }
@@ -140,6 +143,8 @@ fn texts(dir: &Path, found: &mut Vec<(String, String)>) {
 fn no_text_of_the_skill_puts_a_payload_on_the_command_line() {
     let mut found = Vec::new();
     texts(&bundle(), &mut found);
+    let readme = bundle().join("../../../README.md");
+    found.push(("README.md".into(), fs::read_to_string(readme).unwrap()));
     for (name, text) in &found {
         let payload = text.replace("--input-file", "").contains("--input");
         assert!(
