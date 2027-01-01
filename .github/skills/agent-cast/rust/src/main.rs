@@ -9,6 +9,7 @@ mod next;
 mod resolve;
 mod role;
 mod roles_file;
+mod start;
 mod validate;
 mod warnings;
 mod workflows;
@@ -22,6 +23,7 @@ const USAGE: &str = "usage: agent-cast <command>
   fingerprint [DIR]
   install [--update-workflows]
   next --access RUNTIME/INTERACTION [--run ID] [--start-error TEXT] [--others ID,...] [--asked QUESTION,...] [--wait]
+  start WORKFLOW --key KEY --input-file F
   models";
 
 pub struct Paths {
@@ -149,6 +151,12 @@ fn run(args: &[String], paths: &Paths) -> Option<i32> {
                 asked: flags.get("--asked").copied(),
                 wait,
             }))
+        }
+        "start" => {
+            let (workflow, rest) = rest.split_first().filter(|(w, _)| !w.starts_with('-'))?;
+            let flags = flags(rest, &["--key", "--input-file"])?;
+            let (key, file) = (flags.get("--key")?, flags.get("--input-file")?);
+            Some(start::command(workflow, key, file))
         }
         "models" if rest.is_empty() => Some(models::command(paths)),
         _ => None,

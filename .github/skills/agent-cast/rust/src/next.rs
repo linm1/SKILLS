@@ -6,6 +6,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -91,7 +93,7 @@ fn without_a_run(args: &Args) -> Result<Decision, String> {
     // The start may have worked and only its reply was lost: without a list nobody can tell, and an open run or
     // the newest one, which may have ended already, can be this job until the lead has looked at it.
     let limit = PAGE.to_string();
-    let listed = match t3(&["list", "--json", "--limit", &limit]) {
+    let listed = match t3(&["list", "--json", "--limit", &limit], None) {
         Err(e) if e == MISSING => json!([]),
         Err(e) => return Err(format!("the start failed ({error}) and {e}")),
         Ok(listed) => listed,
@@ -271,7 +273,7 @@ fn parse(shown: &Value, id: &str) -> Result<(String, Run), String> {
 }
 
 fn show(id: &str) -> Result<(String, Run), String> {
-    let shown = t3(&["show", id, "--json"])?;
+    let shown = t3(&["show", id, "--json"], None)?;
     parse(&shown, id).map_err(|e| format!("run {id}: {e}"))
 }
 
@@ -292,7 +294,7 @@ fn read(id: &str) -> Result<Vec<Run>, String> {
         if !before.is_empty() {
             args.extend(["--before", &before]);
         }
-        let page = t3(&args)?;
+        let page = t3(&args, None)?;
         let rows = page.as_array().ok_or("T3 gave no list of runs")?;
         for row in rows {
             let row_id = string(row, "runId")?;
@@ -320,7 +322,7 @@ fn read(id: &str) -> Result<Vec<Run>, String> {
 }
 
 /// `T3CODE_CLI_PATH` may be a program, a .cmd file or a script.
-fn start(program: &OsStr, args: &[&str]) -> std::io::Result<Child> {
+fn start(program: &OsStr, args: &[&str], input: Option<&str>) -> std::io::Result<Child> {
     let extension = Path::new(program).extension().and_then(OsStr::to_str);
     let interpreter = match extension {
         Some("js" | "mjs" | "cjs") => Some("node"),
@@ -331,9 +333,16 @@ fn start(program: &OsStr, args: &[&str]) -> std::io::Result<Child> {
     if interpreter.is_some() {
         command.arg(program);
     }
+    command.arg("workflow").args(args);
+    if let Some(input) = input {
+        command.arg("--input");
+        // For a .cmd file Rust doubles quotes, and T3's program takes a doubled quote for the end of the argument.
+        #[cfg(windows)]
+        command.raw_arg(format!("\"{}\"", input.replace('"', "\\\"")));
+        #[cfg(not(windows))]
+        command.arg(input);
+    }
     command
-        .arg("workflow")
-        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -375,16 +384,17 @@ fn finish(mut child: Child, limit: Duration) -> Result<(bool, Vec<u8>, Vec<u8>),
     Err(format!("no answer within {} seconds", limit.as_secs()))
 }
 
-/// `t3 workflow <args>`, which must print JSON.
-fn t3(args: &[&str]) -> Result<Value, String> {
-    let what = format!("t3 workflow {}", args.join(" "));
+/// `t3 workflow <args>`, which must print JSON. Errors name only the first two: a payload can follow.
+/// `input` must come from `start::payload`: on Windows it goes to cmd.exe without any other protection.
+pub fn t3(args: &[&str], input: Option<&str>) -> Result<Value, String> {
+    let what = format!("t3 workflow {}", args[..2].join(" "));
     let named = std::env::var_os("T3CODE_CLI_PATH").filter(|v| !v.is_empty());
     let started = match &named {
-        Some(program) => start(program, args),
+        Some(program) => start(program, args, input),
         // Windows finds only an .exe by a bare name.
-        None => start(OsStr::new("t3"), args).or_else(|e| {
+        None => start(OsStr::new("t3"), args, input).or_else(|e| {
             if cfg!(windows) && e.kind() == ErrorKind::NotFound {
-                start(OsStr::new("t3.cmd"), args)
+                start(OsStr::new("t3.cmd"), args, input)
             } else {
                 Err(e)
             }

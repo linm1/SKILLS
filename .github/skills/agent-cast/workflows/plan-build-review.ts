@@ -78,10 +78,12 @@
  *   large : plan verification (up to 2 rounds), 2 parallel reviewers, up to 3 review rounds
  *
  * Start manually (once Settings → Labs → Workflows is enabled):
- *   t3 workflow start plan-build-review --key my-task-1 --input '{
+ *   agent-cast start plan-build-review --key my-task-1 --input-file input.json
+ * with this in input.json, a UTF-8 file outside the project (never on the command line: cmd.exe can run part of it):
+ *   {
  *     "project": "C:/path/to/repo",
  *     "task": "Describe the feature or refactor here"
- *   }'
+ *   }
  */
 
 import { execFile, spawn } from "node:child_process";

@@ -7,7 +7,8 @@
  * `harness-audit/v3/history`.
  *
  * Manual run:
- *   t3 workflow start harness-audit --key manual-1 --input '{"scheduledAt":"2026-12-02T09:00:00Z"}'
+ *   agent-cast start harness-audit --key manual-1 --input-file input.json
+ * with {"scheduledAt": "2026-12-02T09:00:00Z"} in input.json.
  */
 
 import fs from "node:fs";

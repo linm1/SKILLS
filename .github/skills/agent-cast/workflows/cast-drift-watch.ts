@@ -7,7 +7,8 @@
  * Only prompts the user (`ask`) if drift, broken junctions, or workflow errors appear.
  *
  * Manual run:
- *   t3 workflow start cast-drift-watch --key manual-1 --input '{"scheduledAt":"2026-12-13T09:00:00Z"}'
+ *   agent-cast start cast-drift-watch --key manual-1 --input-file input.json
+ * with {"scheduledAt": "2026-12-13T09:00:00Z"} in input.json.
  */
 
 import { execFile } from "node:child_process";
