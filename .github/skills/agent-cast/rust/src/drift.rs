@@ -28,6 +28,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("src/resolve.rs", include_str!("resolve.rs")),
     ("src/role.rs", include_str!("role.rs")),
     ("src/roles_file.rs", include_str!("roles_file.rs")),
+    ("src/start.rs", include_str!("start.rs")),
     ("src/validate.rs", include_str!("validate.rs")),
     ("src/warnings.rs", include_str!("warnings.rs")),
     ("src/workflows.rs", include_str!("workflows.rs")),
