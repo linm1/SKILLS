@@ -146,7 +146,8 @@ impl Sandbox {
             .env("USERPROFILE", self.home())
             .env("HOME", self.home())
             .env("T3CODE_HOME", self.home().join(".t3"))
-            .env_remove("T3CODE_WORKFLOWS");
+            .env_remove("T3CODE_WORKFLOWS")
+            .env_remove("T3CODE_CLI_PATH");
         command
     }
 

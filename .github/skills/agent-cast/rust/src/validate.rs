@@ -2,7 +2,7 @@
 
 use crate::casting::{entries, strings, text, Casting};
 use crate::role::{Resolved, Target};
-use crate::roles_file::RolesFile;
+use crate::roles_file::{RolesFile, MAX_WORKERS};
 use crate::{catalog, drift, install, resolve, role, warnings, workflows, Paths};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +12,17 @@ use std::path::{Path, PathBuf};
 
 const SCENES: [&str; 7] = ["plan", "check", "work", "review", "ask", "scout", "options"];
 const STAGES: [&str; 6] = ["scout", "plan", "options", "check", "work", "review"];
+
+/// The numbers under `build` in casting.json that the workflow holds as constants.
+const CONSTANTS: [(&str, &str); 5] = [
+    ("maxWorkers", "MAX_WORKERS"),
+    ("smallMaxFiles", "SMALL_MAX_FILES"),
+    ("checkRetries", "MAX_CHECK_RETRIES"),
+    ("mergedReviewRounds", "MAX_MERGED_REVIEW_ROUNDS"),
+    ("partStarts", "MAX_PART_STARTS"),
+];
+const DEPTHS: [&str; 3] = ["small", "medium", "large"];
+const DEPTH_NUMBERS: [&str; 3] = ["planRounds", "reviewRounds", "reviewerCount"];
 
 pub struct Args<'a> {
     pub root: Option<&'a str>,
@@ -300,7 +311,133 @@ fn routing(casting: &Casting, source: &str, report: &mut Report) {
     }
 }
 
-fn workflow_files(casting: &Casting, main: &Path, folder: &Path, report: &mut Report) {
+/// The shared numbers of casting.json, by the key that the texts use, such as `small.reviewRounds`.
+fn build_numbers(casting: &Casting, report: &mut Report) -> BTreeMap<String, u64> {
+    let build = &casting.0["build"];
+    let plain = CONSTANTS.map(|(key, _)| (key.to_string(), &build[key]));
+    let by_depth = DEPTHS.into_iter().flat_map(|depth| {
+        DEPTH_NUMBERS.map(|field| (format!("{depth}.{field}"), &build["depths"][depth][field]))
+    });
+    let mut numbers = BTreeMap::new();
+    for (key, value) in plain.into_iter().chain(by_depth) {
+        match value.as_u64() {
+            Some(value) => drop(numbers.insert(key, value)),
+            None => report
+                .errors
+                .push(format!("casting.json build is missing \"{key}\"")),
+        }
+    }
+    let most = MAX_WORKERS as u64;
+    if let Some(value) = numbers.get("maxWorkers").filter(|value| **value != most) {
+        report.errors.push(format!(
+            "casting.json build \"maxWorkers\" is {value}, the program allows {most}"
+        ));
+    }
+    numbers
+}
+
+/// The workflow holds the same numbers.
+fn workflow_numbers(numbers: &BTreeMap<String, u64>, source: &str, report: &mut Report) {
+    let depths = workflows::object_literal(source, "DEPTH_DEFAULTS").unwrap_or_default();
+    for (key, value) in numbers {
+        let (name, found) = match key.split_once('.') {
+            Some((depth, field)) => (
+                "DEPTH_DEFAULTS",
+                depths[depth][field].as_str().and_then(|v| v.parse().ok()),
+            ),
+            None => {
+                let name = CONSTANTS.iter().find(|(k, _)| k == key).unwrap().1;
+                (name, workflows::constant(source, name))
+            }
+        };
+        match found {
+            Some(found) if found == *value => {}
+            Some(found) => report.errors.push(format!(
+                "plan-build-review.ts {name} has {found} for \"{key}\", casting.json build has {value}"
+            )),
+            None => report.errors.push(format!(
+                "plan-build-review.ts has no {name} for \"{key}\""
+            )),
+        }
+    }
+}
+
+/// `BR-...` words in a text: the ids of the rules that the skill and the workflow share.
+fn rule_ids(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|word| word.len() > 3 && word.starts_with("BR-"))
+        .map(String::from)
+        .collect()
+}
+
+/// SKILL.md and work.md give the shared numbers, and every rule of build-rules.md is in work.md and in a
+/// test of the workflow.
+fn shared_rules(root: &Path, numbers: &BTreeMap<String, u64>, report: &mut Report) {
+    let read = |rel: &str| fs::read_to_string(root.join(rel)).unwrap_or_default();
+    for file in ["SKILL.md", "scenes/work.md"] {
+        let content = read(file);
+        for (key, value) in numbers {
+            let stated = workflows::stated(&content, key);
+            if let Some(other) = stated.iter().find(|n| *n != value) {
+                report.errors.push(format!(
+                    "{file} states \"{key}\" as {other}, casting.json build has {value}"
+                ));
+            }
+            // The lead works from work.md, so it has them all.
+            if file == "scenes/work.md" && stated.is_empty() {
+                report
+                    .errors
+                    .push(format!("{file} does not state \"{key}\""));
+            }
+        }
+    }
+    let table = read("references/build-rules.md");
+    let rules: BTreeSet<String> = table
+        .lines()
+        .filter_map(|line| line.strip_prefix("| BR-"))
+        .filter_map(|row| row.split('|').next())
+        .map(|id| format!("BR-{}", id.trim()))
+        .collect();
+    if rules.is_empty() {
+        report
+            .errors
+            .push("references/build-rules.md lists no rule".into());
+        return;
+    }
+    let mut files = Vec::new();
+    walk(root, &root.join("workflows").join("test"), &mut files);
+    let tests: String = files
+        .iter()
+        .filter(|(_, relative)| relative.ends_with(".mjs"))
+        .map(|(_, relative)| read(relative))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let places = [
+        (
+            rule_ids(&read("scenes/work.md")),
+            "scenes/work.md does not name",
+        ),
+        (rule_ids(&tests), "no workflow test names"),
+    ];
+    for (named, missing) in places {
+        for id in rules.difference(&named) {
+            report.errors.push(format!("{missing} rule {id}"));
+        }
+        for id in named.difference(&rules) {
+            report.errors.push(format!(
+                "a shared text or test names {id}, which build-rules.md does not list"
+            ));
+        }
+    }
+}
+
+fn workflow_files(
+    casting: &Casting,
+    numbers: &BTreeMap<String, u64>,
+    main: &Path,
+    folder: &Path,
+    report: &mut Report,
+) {
     let files: [(PathBuf, &str, &[u64]); 3] = [
         (main.to_path_buf(), "plan-build-review", &[8]),
         (folder.join("harness-audit.ts"), "harness-audit", &[3, 4, 5]),
@@ -355,6 +492,7 @@ fn workflow_files(casting: &Casting, main: &Path, folder: &Path, report: &mut Re
         }
         if name == "plan-build-review" {
             routing(casting, &source, report);
+            workflow_numbers(numbers, &source, report);
         }
     }
 }
@@ -514,7 +652,9 @@ pub fn command(args: &Args, paths: &Paths) -> i32 {
                 }
             }
             report.errors.extend(drift::installed(&root, paths));
-            workflow_files(&casting, &main, &paths.workflows(), &mut report);
+            let numbers = build_numbers(&casting, &mut report);
+            workflow_files(&casting, &numbers, &main, &paths.workflows(), &mut report);
+            shared_rules(&root, &numbers, &mut report);
             skill_links(&paths.home, &mut report);
             models(args, paths, &casting, &mut report);
         }

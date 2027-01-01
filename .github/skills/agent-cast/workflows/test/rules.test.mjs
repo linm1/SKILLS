@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-PREMISE.
 import assert from "node:assert/strict";
 import { approve, plan, Run, current as test } from "./harness.mjs";
 

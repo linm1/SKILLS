@@ -1,0 +1,146 @@
+[
+  {
+    "run": {
+      "runId": "run",
+      "workflow": "plan-build-review",
+      "version": 10,
+      "title": "a task",
+      "status": "stopped",
+      "detail": "Cannot resolve the second_reviewer model: second_reviewer: not offered",
+      "result": null,
+      "pauses": 0,
+      "retired": false,
+      "resumesAt": null,
+      "parentRunId": null,
+      "parentStep": null,
+      "tags": [
+        "plan-build-review",
+        "v10",
+        "depth-large",
+        "technical-stop"
+      ],
+      "startedAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "endedAt": "2026-01-01T00:00:00.000Z"
+    },
+    "steps": [
+      {
+        "name": "approved-checks",
+        "kind": "step",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": null,
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "resolve-models",
+        "kind": "step",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": null,
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "repo-snapshot",
+        "kind": "step",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": null,
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "files-before-agents",
+        "kind": "step",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": null,
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "scout-code-haiku",
+        "kind": "agent",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": "thread-scout-code-haiku",
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "scout-tests-haiku",
+        "kind": "agent",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": "thread-scout-tests-haiku",
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "scout-risks-helium",
+        "kind": "agent",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": "thread-scout-risks-helium",
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "scout-sources-helium",
+        "kind": "agent",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": "thread-scout-sources-helium",
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "files-after-scouts",
+        "kind": "step",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": null,
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      }
+    ]
+  }
+]

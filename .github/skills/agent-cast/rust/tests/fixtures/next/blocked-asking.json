@@ -1,0 +1,147 @@
+[
+  {
+    "run": {
+      "runId": "run",
+      "workflow": "plan-build-review",
+      "version": 10,
+      "title": "a task",
+      "status": "waiting",
+      "detail": null,
+      "result": null,
+      "pauses": 0,
+      "retired": false,
+      "resumesAt": null,
+      "parentRunId": null,
+      "parentStep": null,
+      "tags": [
+        "plan-build-review",
+        "v10",
+        "depth-small",
+        "sol",
+        "no-approved-checks"
+      ],
+      "startedAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "endedAt": null
+    },
+    "steps": [
+      {
+        "name": "approved-checks",
+        "kind": "step",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": null,
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "resolve-models",
+        "kind": "step",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": null,
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "repo-snapshot",
+        "kind": "step",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": null,
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "files-before-agents",
+        "kind": "step",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": null,
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "plan-short-opus",
+        "kind": "agent",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": "thread-plan-short-opus",
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "files-after-short-plan",
+        "kind": "step",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": null,
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "files-before-build",
+        "kind": "step",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": null,
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "build-start",
+        "kind": "agent",
+        "status": "completed",
+        "attempts": 1,
+        "detail": null,
+        "threadId": "thread-build-start",
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "name": "build-blocked-1",
+        "kind": "ask",
+        "status": "running",
+        "attempts": 1,
+        "detail": null,
+        "threadId": null,
+        "environmentId": null,
+        "result": null,
+        "said": null,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": null
+      }
+    ]
+  }
+]

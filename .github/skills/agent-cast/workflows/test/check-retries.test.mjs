@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-CHECK-RETRY.
 import assert from "node:assert/strict";
 import { built, Run, current as test } from "./harness.mjs";
 

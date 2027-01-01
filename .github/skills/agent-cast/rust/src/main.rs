@@ -5,6 +5,7 @@ mod fingerprint;
 mod install;
 mod model_id;
 mod models;
+mod next;
 mod resolve;
 mod role;
 mod roles_file;
@@ -20,6 +21,7 @@ const USAGE: &str = "usage: agent-cast <command>
   validate [--root D] [--capabilities F] [--workflow F]
   fingerprint [DIR]
   install [--update-workflows]
+  next --access RUNTIME/INTERACTION [--run ID] [--start-error TEXT] [--others ID,...] [--asked QUESTION,...] [--wait]
   models";
 
 pub struct Paths {
@@ -128,6 +130,26 @@ fn run(args: &[String], paths: &Paths) -> Option<i32> {
             [flag] if flag == "--update-workflows" => Some(install::command(paths, true)),
             _ => None,
         },
+        "next" => {
+            let wait = rest.iter().any(|a| a == "--wait");
+            let rest: Vec<String> = rest.iter().filter(|a| *a != "--wait").cloned().collect();
+            let flags = flags(
+                &rest,
+                &["--access", "--run", "--start-error", "--others", "--asked"],
+            )?;
+            let access = flags.get("--access").copied()?;
+            access
+                .split_once('/')
+                .filter(|(runtime, interaction)| !runtime.is_empty() && !interaction.is_empty())?;
+            Some(next::command(&next::Args {
+                access,
+                run: flags.get("--run").copied(),
+                start_error: flags.get("--start-error").copied(),
+                others: flags.get("--others").copied(),
+                asked: flags.get("--asked").copied(),
+                wait,
+            }))
+        }
         "models" if rest.is_empty() => Some(models::command(paths)),
         _ => None,
     }

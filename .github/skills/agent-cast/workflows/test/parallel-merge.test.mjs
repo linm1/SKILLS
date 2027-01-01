@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-MERGE, BR-CONFLICT.
 // Version 10: approved parts are merged, and conflicts are settled in the part's own worktree.
 import assert from "node:assert/strict";
 import fs from "node:fs";

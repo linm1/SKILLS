@@ -48,6 +48,18 @@
     "think",
     "thought"
   ],
+  "build": {
+    "maxWorkers": 3,
+    "depths": {
+      "small": { "planRounds": 0, "reviewRounds": 2, "reviewerCount": 1 },
+      "medium": { "planRounds": 2, "reviewRounds": 3, "reviewerCount": 1 },
+      "large": { "planRounds": 2, "reviewRounds": 3, "reviewerCount": 2 }
+    },
+    "smallMaxFiles": 4,
+    "checkRetries": 2,
+    "mergedReviewRounds": 2,
+    "partStarts": 2
+  },
   "independence": {
     "differsFromLead": [
       "planner",

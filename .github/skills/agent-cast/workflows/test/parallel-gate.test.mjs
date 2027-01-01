@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-GATE, BR-PART-NOT-APPROVED, BR-FAILED-PART.
 // Version 10: the merged result is reviewed once; a part that fails or is not approved stays out.
 import assert from "node:assert/strict";
 import { test } from "node:test";

@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-SPLIT.
 // Version 10: when the plan is not split, one worker builds as before.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";

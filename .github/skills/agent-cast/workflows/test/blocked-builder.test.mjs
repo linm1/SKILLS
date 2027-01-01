@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-BLOCKED.
 import assert from "node:assert/strict";
 import { built, Run, shared as test } from "./harness.mjs";
 

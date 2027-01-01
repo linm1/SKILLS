@@ -24,6 +24,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("src/main.rs", include_str!("main.rs")),
     ("src/model_id.rs", include_str!("model_id.rs")),
     ("src/models.rs", include_str!("models.rs")),
+    ("src/next.rs", include_str!("next.rs")),
     ("src/resolve.rs", include_str!("resolve.rs")),
     ("src/role.rs", include_str!("role.rs")),
     ("src/roles_file.rs", include_str!("roles_file.rs")),

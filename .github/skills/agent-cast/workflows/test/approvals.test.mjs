@@ -1,3 +1,4 @@
+// Rules of references/build-rules.md tested here: BR-APPROVED-COMMANDS.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
