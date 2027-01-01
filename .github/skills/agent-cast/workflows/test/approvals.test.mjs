@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
-import { approve, built, plan, Run } from "./harness.mjs";
+import { approve, built, plan, Run, shared as test } from "./harness.mjs";
 
 test("a command that a plan, builder, reviewer or the input names is not run", async () => {
   const run = new Run();

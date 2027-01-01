@@ -3,12 +3,13 @@
 //   node --test ".github/skills/agent-cast/workflows/test/*.test.mjs"     (Node 24)
 // WORKFLOW=<file> runs the same tests against another copy.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -33,6 +34,8 @@ const Schema = {
 };
 
 class Stopped extends Error {}
+/** A script throws this to make its agent fail, as `agent.try` reports it. */
+export class Failed extends Error {}
 
 /** An effect here is a function that returns a promise, and can be used with `yield*`. */
 const effect = (run) => ({
@@ -66,40 +69,62 @@ let world;
 const named = (name) => {
   assert.ok(!world.names.includes(name), `step name used twice: ${name}`);
   world.names.push(name);
+  world.onStep?.(name); // for what happens between two steps
 };
 const checked = (returns, value, name) => {
   assert.ok(returns.check(value), `${name} does not fit its schema: ${JSON.stringify(value)}`);
+  for (const [key, v] of Object.entries(value ?? {})) assert.notEqual(v, undefined, `${name} stores ${key} as undefined, which JSON cannot hold`);
   return JSON.parse(JSON.stringify(value));
 };
-const runAgent = (name, options) =>
-  effect(async () => {
-    named(name);
-    world.briefs[name] = options.brief;
-    const kind = Object.keys(world.agents).find((k) => name.startsWith(k));
-    assert.ok(kind, `no script for agent ${name}`);
-    const value = await world.agents[kind](name, options);
-    return { outcome: "done", value: checked(options.returns, value, name), thread: `thread-${name}` };
-  });
-let definition;
+/** Stores the result of a named call; on the replay, gives it back without doing the work again. */
+const journaled = async (name, work) => {
+  named(name);
+  if (!world.replaying) world.journal.set(name, await work());
+  assert.ok(world.journal.has(name), `the replay asks for a step that the run did not have: ${name}`);
+  const stored = world.journal.get(name);
+  return stored === undefined ? undefined : structuredClone(stored);
+};
+const NEW_THREAD_OPTIONS = ["project", "model", "workspace", "runtimeMode", "interactionMode", "environment", "title"];
+const script = async (name, options) => {
+  const refused = NEW_THREAD_OPTIONS.filter((key) => options.thread !== undefined && key in options);
+  assert.deepEqual(refused, [], `${name} continues a thread, which T3 refuses with new-thread options`);
+  world.briefs[name] = options.brief;
+  world.options[name] = options;
+  const kind = Object.keys(world.agents).find((k) => name.startsWith(k));
+  assert.ok(kind, `no script for agent ${name}`);
+  const value = await world.agents[kind](name, options);
+  return { outcome: "done", value: checked(options.returns, value, name), thread: options.thread ?? `thread-${name}` };
+};
+const runAgent = (name, options) => effect(() => journaled(name, () => script(name, options)));
+const tryAgent = (name, options) =>
+  effect(() =>
+    journaled(name, () =>
+      script(name, options).catch((error) => {
+        if (error instanceof Failed) return { outcome: "failed", reason: error.message };
+        throw error;
+      }),
+    ),
+  );
+const definitions = new Map();
 globalThis.Schema = Schema;
 globalThis.Effect = Effect;
 globalThis.Option = Option;
 globalThis.T3 = {
-  workflow: (name, options, body) => (definition = { name, options, body }),
-  step: (name, { returns }, work) =>
-    effect(async () => {
-      named(name);
-      if (name === "resolve-models") return world.models;
-      return checked(returns, await work.run(), name);
-    }),
-  agent: Object.assign(runAgent, { try: runAgent }),
+  workflow: (name, options, body) => {
+    const definition = { name, options, body };
+    definitions.set(options.version, definition);
+    return definition;
+  },
+  step: (name, { returns }, work) => effect(() => journaled(name, async () => checked(returns, await work.run(), name))),
+  agent: Object.assign(runAgent, { try: tryAgent }),
   ask: (name, options) =>
-    effect(async () => {
-      named(name);
+    effect(() => {
       world.asked.push({ name, ...options });
-      const answer = world.answers.shift();
-      assert.ok(answer === undefined || options.choices.includes(answer.choice), `no such choice: ${answer?.choice}`);
-      return answer && { value: answer };
+      return journaled(name, async () => {
+        const answer = world.answers.shift();
+        assert.ok(answer === undefined || options.choices.includes(answer.choice), `no such choice: ${answer?.choice}`);
+        return answer && { value: answer };
+      });
     }),
   stop: (reason) => effect(() => Promise.reject(new Stopped(reason))),
   store: {
@@ -111,7 +136,7 @@ globalThis.T3 = {
         }),
     }),
   },
-  title: () => effect(async () => {}),
+  title: (text) => effect(async () => void world.titles.push(text)),
   tags: (tags) => effect(async () => void (world.tags = tags)),
   runs: () => effect(async () => []),
   within: (_pool, _options, work) => work,
@@ -145,12 +170,58 @@ export const built = (more = {}) => ({
   ...more,
 });
 export const approve = { verdict: "approved", summary: "fine", findings: [] };
-const model = { instanceId: "test", model: "test" };
+const target = (model) => ({ providerInstanceId: "test", model });
+/** What `agent-cast resolve` answers, with every role and scene. */
+const cast = () => ({
+  roles: {
+    lead: target("lead"),
+    second_reviewer: target("second"),
+    astra_deep: target("deep"),
+    fact_check: target("facts"),
+  },
+  scenes: {
+    plan: target("planner"),
+    options: target("adviser"),
+    work: target("worker"),
+    review: target("reviewer"),
+    check: target("checker"),
+    scout: [target("scout-a"), target("scout-b")],
+  },
+});
+
+const realExecFile = childProcess.execFile;
+childProcess.execFile = (command, ...rest) => {
+  if (!/^agent-cast(\.exe)?$/.test(path.basename(command))) return realExecFile(command, ...rest);
+  process.nextTick(rest.at(-1), null, JSON.stringify(world.cast), "");
+};
+syncBuiltinESMExports();
+
+/** Neither version may approve: version 8 asks and stops without an answer, version 9 says so in its result. */
+export const notApproved = ({ ended, output }) => ended === "stopped" || output.approved === false;
+
+/** The version that a `shared` test is running. */
+let preferred;
+/** A test of behaviour that both versions have: `new Run()` inside it runs that version. */
+export const shared = (name, ...rest) => {
+  const body = rest.pop();
+  for (const version of [8, 9]) {
+    test(`v${version}: ${name}`, ...rest, async (t) => {
+      preferred = version;
+      try {
+        await body(t);
+      } finally {
+        preferred = undefined;
+      }
+    });
+  }
+};
 
 let count = 0;
 /** A home folder, a project with one commit, and a run of the workflow in it. */
 export class Run {
-  constructor({ workspace = "root" } = {}) {
+  constructor({ workspace = "root", version = preferred } = {}) {
+    this.version = version;
+    this.cast = cast();
     this.dir = path.join(root, `run ${++count}`);
     this.home = path.join(this.dir, "home");
     this.project = path.join(this.dir, "project");
@@ -165,11 +236,15 @@ export class Run {
     this.agents = {
       scout: () => ({ summary: "", relevantFiles: [], findings: [], verificationCommands: [], complexity: "small", complexityReason: "" }),
       "plan-options": () => ({ decisionQuestion: "", options: [], recommendation: "", rationale: "", factsChecked: [], factsAssumed: [] }),
+      "plan-short": (name) => ({ ...this.agents.plan(name), files: [], isSmall: true, notSmallReason: "" }),
       plan: () => plan,
       "consult-neon": () => ({ decisionQuestion: "", options: [], recommendation: "", rationale: "", factsChecked: [], factsAssumed: [] }),
       "consult-opus": () => ({ decision: "", rationale: "", instructions: "" }),
+      "options-neon": () => ({ decisionQuestion: "", options: [], recommendation: "", rationale: "", factsChecked: [], factsAssumed: [] }),
+      "fact-check": () => ({ verdict: "approved", summary: "", factualMismatches: [], blockingIssues: [], suggestions: [], couldNotVerify: [] }),
       build: () => built(),
       review: () => approve,
+      premise: () => ({ assumption: "", holds: true, evidence: "", instructions: "" }),
     };
     this.answers = [];
     this.stored = {}; // T3 keeps this between runs
@@ -222,12 +297,24 @@ export class Run {
   }
 
   async go() {
-    const models = Object.fromEntries(
-      ["opus", "neon", "neonOptions", "sonnet", "scout", "helium", "sol", "neonReviewer", "factChecker"].map((k) => [k, model]),
-    );
-    world = Object.assign(this, { names: [], briefs: {}, asked: [], tags: [], models });
+    world = Object.assign(this, { journal: new Map(), briefs: {}, options: {}, replaying: false });
     process.env.HOME = process.env.USERPROFILE = this.home;
     process.env.T3CODE_HOME = path.join(this.home, ".t3");
+    const result = await this.execute();
+    // T3 runs the body again from the top after every wait, with the stored results: the same must follow.
+    const seen = () => ({ names: this.names, asked: this.asked, tags: this.tags, titles: this.titles });
+    const first = seen();
+    this.replaying = true;
+    assert.deepEqual(await this.execute(), result, "the replay ended differently");
+    assert.deepEqual(seen(), first, "the replay took other steps");
+    return result;
+  }
+
+  async execute() {
+    Object.assign(this, { names: [], asked: [], tags: [], titles: [] });
+    const versions = [...definitions.keys()];
+    const definition = definitions.get(this.version ?? Math.max(...versions));
+    assert.ok(definition, `no version ${this.version} among ${versions}`);
     try {
       const value = await definition.body(this.payload, { id: "run" }).run();
       return { ended: "completed", output: checked(definition.options.returns, value, "the output") };

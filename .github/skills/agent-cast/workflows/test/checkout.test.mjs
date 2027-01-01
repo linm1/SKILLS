@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
-import { approve, built, git, Run } from "./harness.mjs";
+import { approve, built, git, Run, shared as test } from "./harness.mjs";
+
+/** Approved checks that could not run: version 8 passes the work on as unchecked, version 9 does not approve it. */
+const notChecked = (run, output) => {
+  assert.equal(output.checks.state, "not_run");
+  assert.equal(output.status, run.version === 8 ? "completed_unchecked" : "not_approved");
+  if (run.version === 8) return;
+  assert.equal(output.approved, false);
+  assert.equal(output.notApprovedReason, "the approved checks could not run after 1 round(s)");
+  assert.match(run.titles.at(-1), /^NOT APPROVED: /);
+};
 
 test("checks run in the worktree that T3 recorded, not in one the builder names", async () => {
   const run = new Run({ workspace: "worktree" });
@@ -23,7 +32,7 @@ test("without a record from T3 nothing runs in the worktree that the builder nam
   run.agents.build = () => built({ workingDir: wrong });
   const { output } = await run.go();
   assert.ok(!run.exists("where", run.dir));
-  assert.equal(output.status, "completed_unchecked");
+  notChecked(run, output);
   assert.match(output.checks.reason, /no record of the builder's worktree/);
 });
 
@@ -33,7 +42,7 @@ test("a build on another machine is never checked in a folder of this one", asyn
   run.approve(run.script("here", "require('fs').writeFileSync(__dirname + '/here', '')"));
   const { output } = await run.go();
   assert.ok(!run.exists("here", run.dir));
-  assert.equal(output.status, "completed_unchecked");
+  notChecked(run, output);
 });
 
 test("a project inside its repository is checked in the same folder of the worktree", async () => {
@@ -55,7 +64,7 @@ test("outside git nothing is run, because the tested files cannot be told", asyn
   fs.rmSync(path.join(run.project, ".git"), { recursive: true, force: true });
   run.approve(run.script("here", "require('fs').writeFileSync(__dirname + '/here', '')"));
   const { output } = await run.go();
-  assert.equal(output.status, "completed_unchecked");
+  notChecked(run, output);
   assert.match(output.checks.reason, /not in a git repository/);
   assert.ok(!run.exists("here", run.dir));
 });
