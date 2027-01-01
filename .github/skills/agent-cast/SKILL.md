@@ -17,7 +17,7 @@ Never start `claude`, `codex`, `agy` or any other agent CLI from the shell. Neve
 
 ## Build jobs: workflow first
 
-A build job is one where the user wants files changed. It starts with the `plan-build-review` workflow (v10, `~/.t3/workflows/plan-build-review.ts`), which keeps a checkpoint after every step, runs the approved test commands itself and asks the user when the builder is blocked; the `work` scene is its fallback. Research, a plan only, a fact check, a review only or an opinion are scenes. If the user names the workflow or a scene, that wins. Both ways follow [references/build-rules.md](references/build-rules.md).
+A build job is one where the user wants files changed. It starts with the `plan-build-review` workflow (v10, `~/.t3/workflows/plan-build-review.ts`), which keeps a checkpoint after every step, runs the approved test commands itself and asks the user when the builder is blocked; the `work` scene is its fallback. Research, a plan only, a fact check, a review only or an opinion are scenes. If the user names the workflow or a scene, that wins, within the access rule below. Both ways follow [references/build-rules.md](references/build-rules.md).
 
 A small job has an obvious approach, no open design choice, no risky area, and at most `smallMaxFiles`: 4 files: give it `"depth": "small"`. The workflow takes the full path by itself when the job is bigger.
 
@@ -29,7 +29,7 @@ Always pass the access that step 1 shows, never a wider one. T3 lets only thread
 - start `plan-build-review`, for a build job that the user asked for;
 - read and follow that run: `t3 workflow show` and `t3 workflow list`, also through `next`.
 
-An `auto` thread uses it for nothing else, also when the user agrees in the chat: it does not answer or approve a run's question, signal, resume or cancel a run, change a stored value or start another workflow. The user does those in T3 or types the command. Any other access without `full-access/default` starts nothing.
+An `auto` thread uses it for nothing else, also when the user agrees in the chat: it does not answer or approve a run's question, signal, resume or cancel a run, change a stored value, start another workflow or change a thread. The user does those in T3 or types the command. Any access but these two starts nothing; a run that the thread started before its access changed, it only reads.
 
 | `action` | Do |
 |---|---|
@@ -113,7 +113,7 @@ Exit 1 means the state is unknown, which is not a failure: run `next` again, and
 
 ## In-Place Switching & Checkpoint Branching
 
-- **In-place model switch (`t3_thread_configure` / `t3 thread configure`):** Permitted ONLY to downgrade `Opus -> Sonnet` inside a single interactive thread once the plan is approved (preserving prompt cache across background compaction) or for user-approved quota failover. Strictly forbidden as a substitute for separate cross-provider `plan`, `check`, or `review` threads (preserving G1/G3).
+- **In-place model switch (`t3_thread_configure`, or `t3 thread configure` in a thread with full access only):** Permitted ONLY to downgrade `Opus -> Sonnet` inside a single interactive thread once the plan is approved (preserving prompt cache across background compaction) or for user-approved quota failover. Strictly forbidden as a substitute for separate cross-provider `plan`, `check`, or `review` threads (preserving G1/G3).
 - **Parallel prototype branching (`t3_thread_transfer`):** For competing implementation prototypes (`fork` -> `t3_thread_configure` -> `merge_back`), see [references/extend.md](references/extend.md). Never use `fork` for blind `plan` (violates G3).
 
 ## Mandatory Skill Attachment

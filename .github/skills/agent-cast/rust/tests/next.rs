@@ -252,6 +252,10 @@ fn a_run_that_cannot_wake_by_itself_is_cancelled_first() {
         let (action, json) = about(records, FULL);
         assert_eq!(action, "cancel_then_skill");
         assert_eq!(json["cancel"], json!(["run"]), "the parent, not the part");
+        // Also when the access was narrowed after the start.
+        for access in ["auto/plan", "approval-required/default"] {
+            assert_eq!(about(records, access).0, "ask_user");
+        }
         let (action, json) = about(records, AUTO);
         assert_eq!(action, "ask_user");
         let command = "t3 workflow cancel run --reason \"agent-cast fallback: <why>\"";

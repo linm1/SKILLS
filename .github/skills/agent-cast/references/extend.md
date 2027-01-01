@@ -35,7 +35,7 @@ Each builds from `rust/` with cargo, copies the program to `bin/` and installs. 
 
 ## In-Place Switching (`t3_thread_configure`) and Linked Environments
 
-- **In-place tier handoff / failover:** Use `t3_thread_configure` (or `t3 thread configure --provider ... --model ...`) ONLY to downgrade `Opus -> Sonnet` inside a single interactive thread once the plan is approved (preserving prompt cache with background compaction) or for user-approved quota failover. Never use `t3_thread_configure` in place of separate cross-provider `plan`, `check`, or `review` child threads (that would violate G1/G3).
+- **In-place tier handoff / failover:** Use `t3_thread_configure` (or, in a thread with full access only, `t3 thread configure --provider ... --model ...`) ONLY to downgrade `Opus -> Sonnet` inside a single interactive thread once the plan is approved (preserving prompt cache with background compaction) or for user-approved quota failover. Never use `t3_thread_configure` in place of separate cross-provider `plan`, `check`, or `review` child threads (that would violate G1/G3).
 - **Graduated Linked Environments (`t3_environment_links`):** Linked environments are no longer gated behind Labs. Call `t3_environment_links` to discover online remote machines, then pass `target.environmentId` in `delegate_task`, `environmentId` in `t3_thread_launch`, or `environment` / `buildEnvironment` in `plan-build-review` (e.g., running heavy Sonnet builds/tests on a remote machine while Opus, Neon, and Sol coordinate locally).
 
 ## Parallel Prototype Branching (`t3_thread_transfer`)
