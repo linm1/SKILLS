@@ -30,6 +30,8 @@ pub struct Args<'a> {
     pub access: &'a str,
     pub run: Option<&'a str>,
     pub start_error: Option<&'a str>,
+    /// Open runs, with commas, that the lead has looked at and that are other jobs.
+    pub others: Option<&'a str>,
     /// The `question` values, with commas, that the user has been told about.
     pub asked: Option<&'a str>,
     pub wait: bool,
@@ -84,14 +86,36 @@ fn without_a_run(args: &Args) -> Result<Decision, String> {
     let Some(error) = args.start_error else {
         return Ok(decision("start", "no run yet: start the workflow"));
     };
-    // The start may have worked and only its reply was lost. Without a list nobody can tell.
-    match t3(&["list", "--json", "--limit", "1"]) {
-        Err(e) if e != MISSING => Err(format!("the start failed ({error}) and {e}")),
-        _ => Ok(decision(
-            "use_skill",
-            format!("the workflow could not be started: {error}"),
-        )),
+    // The start may have worked and only its reply was lost: without a list nobody can tell, and an open run
+    // that the lead has not looked at may be this job.
+    let limit = PAGE.to_string();
+    let listed = match t3(&["list", "--json", "--limit", &limit]) {
+        Err(e) if e == MISSING => json!([]),
+        Err(e) => return Err(format!("the start failed ({error}) and {e}")),
+        Ok(listed) => listed,
+    };
+    let others: Vec<&str> = args.others.unwrap_or_default().split(',').collect();
+    let mut unknown = Vec::new();
+    for row in listed.as_array().ok_or("T3 gave no list of runs")? {
+        let id = string(row, "runId")?;
+        let open = !ENDED.contains(&string(row, "status")?);
+        if open && string(row, "workflow")? == WORKFLOW && !others.contains(&id) {
+            unknown.push(format!(
+                "{id} ({})",
+                row["title"].as_str().unwrap_or("no title")
+            ));
+        }
     }
+    if !unknown.is_empty() {
+        return Err(format!(
+            "the start failed ({error}), but these runs are open: {}. Follow the one that is this job with --run, or name them all with --others when none is",
+            unknown.join(", ")
+        ));
+    }
+    Ok(decision(
+        "use_skill",
+        format!("the workflow could not be started: {error}"),
+    ))
 }
 
 /// `runs` is the run and then its child runs. The first rule that fits wins.
@@ -126,7 +150,7 @@ fn open_or_ended(runs: &[Run], full_access: bool, asked: &[&str]) -> Decision {
             let mut ask = decision(
                 "ask_user",
                 format!(
-                    "{reason}. A paused run can still wake up, so the user must cancel it first: t3 workflow cancel {} --reason \"{OUR_CANCEL} <why>\"",
+                    "{reason}. A paused run can still wake up, so the user must cancel it first. To go on without the workflow: t3 workflow cancel {0} --reason \"{OUR_CANCEL} <why>\". To only stop the job: t3 workflow cancel {0} --reason \"stopped by the user\"",
                     run.id
                 ),
             );

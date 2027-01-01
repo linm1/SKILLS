@@ -124,6 +124,17 @@ fn a_refused_start_uses_the_skill() {
 }
 
 #[test]
+fn a_failed_start_with_an_open_run_nobody_looked_at_does_not_fall_back() {
+    let sandbox = t3(&fixture("crash-in-part"));
+    let args = ["--access", FULL, "--start-error", "no reply"];
+    unreadable_with(&sandbox, &args, "run (a task)");
+    let (action, _) = decided(&sandbox, &[&args[..], &["--others", "run"]].concat());
+    assert_eq!(action, "use_skill");
+    // A run that ended is no second build.
+    assert_eq!(decided(&t3(&fixture("blocked")), &args).0, "use_skill");
+}
+
+#[test]
 fn a_failed_start_without_a_readable_list_is_unknown_and_a_missing_t3_is_not() {
     let args = ["--access", FULL, "--start-error", "no reply"];
     let sandbox = t3(&[]);
@@ -211,7 +222,10 @@ fn a_run_that_cannot_wake_by_itself_is_cancelled_first() {
         let (action, json) = about(records, "auto/default");
         assert_eq!(action, "ask_user");
         let command = "t3 workflow cancel run --reason \"agent-cast fallback: <why>\"";
-        assert!(text(&json["reason"]).ends_with(command), "{json}");
+        let reason = text(&json["reason"]);
+        assert!(reason.contains(command), "{json}");
+        let only_stop = "t3 workflow cancel run --reason \"stopped by the user\"";
+        assert!(reason.ends_with(only_stop), "{json}");
         assert_eq!(json["cancel"], json!([]));
     }
     // A part that ended says nothing about the run.
