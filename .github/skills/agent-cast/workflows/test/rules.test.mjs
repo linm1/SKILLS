@@ -49,7 +49,7 @@ test("a rule that fails again makes the lead check the assumption before the nex
   const { output } = await run.go();
   assert.deepEqual(run.ran("premise"), ["premise-opus-2"]);
   assert.ok(run.names.indexOf("premise-opus-2") < run.names.indexOf("build-fix-2"), run.names);
-  assert.equal(run.options["premise-opus-2"].thread, "thread-plan-draft-opus");
+  assert.deepEqual(run.options["premise-opus-2"].thread, { threadId: "thread-plan-draft-opus" });
   const premise = run.briefs["premise-opus-2"];
   assert.match(premise, /path-traversal[^]*<repo_snapshot_data>/);
   assert.ok(premise.includes(run.project), premise);

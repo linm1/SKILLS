@@ -4043,7 +4043,7 @@ type BuildUnit = {
   reviewSkills: readonly string[];
   planSkills: readonly string[];
   pickSkills: (stage: SkillStageV5) => readonly string[];
-  opusThread: string;
+  opusThread: ThreadRefT;
   reviewerOrder: readonly ReviewerId[];
   reviewerModels: Record<ReviewerId, ResolvedModelsV9T["sonnet"]>;
   plannedReviewRounds: number;
@@ -4064,7 +4064,7 @@ type BuildUnit = {
   /** Set in a part's own run: the commit it starts from, and its files. */
   part?: { base: string; files: readonly string[] };
   /** A turn that the parent takes on a thread: one brief, or only the question about a hand-in; no reviews. */
-  turn?: { thread: string; name?: string; returns?: unknown; handIn?: BuildT };
+  turn?: { thread: ThreadRefT; name?: string; returns?: unknown; handIn?: BuildT };
   judge: (checks: ChecksT, build: BuildT) => JudgedT;
   reviewBlock: (judged: JudgedT) => string[];
 };
@@ -4146,7 +4146,7 @@ const buildAndReview = Effect.fn(function* (unit: BuildUnit) {
     notApprovedReason: reason as string | null,
     build: null as unknown as BuildT,
     workingDir: "",
-    thread: "",
+    thread: null,
     covered: "",
     waited: [] as WaitedT[],
     checksState: "not_run",
@@ -4218,7 +4218,7 @@ const buildAndReview = Effect.fn(function* (unit: BuildUnit) {
     timeout: "2 hours",
   });
 
-  let sonnetThread = "";
+  let sonnetThread: ThreadRefT | null = null;
   let build!: BuildT;
   let firstValue: unknown;
   if (turn) {
@@ -4959,6 +4959,10 @@ async function checkPartWork(
 
 const StoredCheckout = Schema.NullOr(Schema.Struct({ dir: Schema.String, state: StoredFiles }));
 
+/** What T3 gives as the `thread` of an agent step, and takes to continue it. No `environment`: on this machine. */
+const ThreadRef = Schema.Struct({ threadId: Schema.String, environment: Schema.optional(Schema.String) });
+type ThreadRefT = typeof ThreadRef.Type;
+
 const PartPayload = Schema.Struct({
   parentRun: Schema.String,
   project: Schema.String,
@@ -4981,7 +4985,7 @@ const PartPayload = Schema.Struct({
   approved: ApprovedChecks,
   plan: PlanResultV10,
   verification: PlanVerification,
-  opusThread: Schema.String,
+  opusThread: ThreadRef,
   workSkills: Schema.Array(Schema.String),
   reviewSkills: Schema.Array(Schema.String),
   planSkills: Schema.Array(Schema.String),
@@ -4992,7 +4996,8 @@ const PartResult = Schema.Struct({
   status: Schema.Literals(["approved", "not_approved", "failed"]),
   reason: Schema.NullOr(Schema.String),
   workingDir: Schema.String,
-  thread: Schema.String,
+  /** The builder's. Null when its first hand-in failed, or the run ended without a result: such a part is never merged. */
+  thread: Schema.NullOr(ThreadRef),
   summary: Schema.String,
   checksRun: Schema.Array(Schema.String),
   findings: Schema.Array(ReviewFindingV9),
@@ -5458,7 +5463,7 @@ const buildInParts = Effect.fn(function* (job: {
   const resolveJoin = Effect.fn(function* (built: BuiltPart, join: JoinPlanT) {
     const files = [...join.conflicts.map((c) => c.file), ...join.overlap];
     const dir = built.result.workingDir;
-    const thread = built.result.thread;
+    const thread = built.result.thread!;
     const refused = yield* step(
       `join-apply-part-${built.no}`,
       { returns: Schema.Array(Schema.String) },
@@ -5676,7 +5681,7 @@ const buildInParts = Effect.fn(function* (job: {
     weakenedTests = notScanned(checks.reason);
     unmet = [reason];
   } else {
-    let thread: string | undefined;
+    let thread: ThreadRefT | undefined;
     let turns = 0;
     let retries = 0;
     let stopped: string | null = null;
@@ -5745,7 +5750,7 @@ const buildInParts = Effect.fn(function* (job: {
       );
       if (refused.length > 0) return changedAtGate(built.part.id, refused);
       held.set(built.part.id, now.commit);
-      const done = yield* turnOn(built, `-merged-${n}`, "gate fix", { thread: built.result.thread, name: "build-fix", returns: BuildStepResult }, [
+      const done = yield* turnOn(built, `-merged-${n}`, "gate fix", { thread: built.result.thread!, name: "build-fix", returns: BuildStepResult }, [
         "All parts were merged, and the result was checked as a whole. Your worktree now holds the merged result. Fix what is listed here, in your worktree; change other parts' files only where the fix needs it. Do not commit.",
         "Then submit `status: \"done\"`.",
         BLOCKED_RULE,
@@ -6025,7 +6030,7 @@ function endedEarly(reason: string): PartResultT {
     status: "not_approved",
     reason: onOneLine(reason),
     workingDir: "",
-    thread: "",
+    thread: null,
     summary: "",
     checksRun: [],
     findings: [],
@@ -6220,7 +6225,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       // ── Stage 0b: Short plan for a small job ─────────────────────────────────
 
       let shortPlan: ShortPlanT | undefined;
-      let shortThread: string | undefined;
+      let shortThread: ThreadRefT | undefined;
       let outgrewAtPlanning: string | null = null;
       if (payload.depth === "small") {
         const shortStep = yield* withinSub(
@@ -6306,7 +6311,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       yield* tags(runTags);
 
       let plan: PlanT;
-      let opusThread: string;
+      let opusThread: ThreadRefT;
       let neonOptionsUsed = 0;
       if (shortPlan) {
         plan = shortPlan;

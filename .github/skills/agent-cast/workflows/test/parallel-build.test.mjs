@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approve, built, here } from "./harness.mjs";
-import { part, reject, splitRun, TWO, worker, writes, THREE } from "./split.mjs";
+import { finding, part, reject, splitRun, TWO, worker, writes, THREE } from "./split.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -87,9 +87,26 @@ test("each part is reviewed on its own diff and criteria, its findings go to its
   assert.match(a.briefs["review-sol-1"], /files \(1 total\):\n- a\.txt\n/);
   assert.match(b.briefs["review-sol-1"], /files \(1 total\):\n- b\.txt\n/);
   assert.deepEqual(a.ran("build-fix"), ["build-fix-1"]);
-  assert.equal(a.options["build-fix-1"].thread, "thread-part-1:build-start");
-  assert.equal(b.options["build-fix-1"].thread, "thread-part-2:build-start");
+  assert.deepEqual(a.options["build-fix-1"].thread, { threadId: "thread-part-1:build-start" });
+  assert.deepEqual(b.options["build-fix-1"].thread, { threadId: "thread-part-2:build-start" });
   assert.deepEqual(output.repeatedRules, [], "the same rule once in each part is not repeated");
+});
+
+test("a part's run continues the lead's thread, and the main run continues the thread of the part's builder", async () => {
+  const run = splitRun(TWO);
+  run.does["part-1/build-start"] = () => ({ status: "consult_opus", consultQuestion: "which way?" });
+  run.does["part-1/build-resume-1"] = (dir) => writes(run, dir, ["a.txt"]);
+  run.agents["review-merged"] = (name) => (name === "review-merged-1" ? { ...reject(), findings: [{ ...finding(), part: "a" }] } : approve);
+  run.does["build-fix-merged-1"] = (dir) => writes(run, dir, ["glue.txt"]);
+  const { output } = await run.go();
+  const lead = { threadId: "thread-plan-draft-opus" };
+  const builder = { threadId: "thread-part-1:build-start" };
+  const child = run.children["part-1"];
+  assert.deepEqual(child.payload.opusThread, lead);
+  assert.deepEqual(child.options["consult-opus-1"].thread, lead);
+  assert.deepEqual(child.outcome.value.thread, builder);
+  assert.deepEqual(run.options["build-fix-merged-1"].thread, builder);
+  assert.equal(output.status, "completed_unchecked");
 });
 
 test("a part's brief says at its start and its end what is its own, and to stay out of the project folder", async () => {

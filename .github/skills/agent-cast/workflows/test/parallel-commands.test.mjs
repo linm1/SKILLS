@@ -57,7 +57,7 @@ test("a command that still fails after the merge goes to the part that listed it
   assert.equal(output.status, "not_approved");
   assert.match(output.notApprovedReason, /approved checks do not pass on the merged result/);
   assert.equal(output.checks.state, "failed");
-  assert.equal(run.options["build-fix-merged-1"].thread, "thread-part-1:build-start");
+  assert.deepEqual(run.options["build-fix-merged-1"].thread, { threadId: "thread-part-1:build-start" });
   assert.match(run.briefs["build-fix-merged-1"], /never/);
   assert.equal(run.ran("build-fix-merged").length, output.checkRetries + 1, "the retries, then once with the review");
 });
@@ -73,7 +73,7 @@ test("parts that pass alone and break together are caught by the merged check an
   const { output } = await run.go();
   assert.equal(output.status, "completed");
   assert.deepEqual(seen, [true, true], "the fixing worktree holds the merged result");
-  assert.equal(run.options["build-fix-merged-1"].thread, "thread-part-2:build-start");
+  assert.deepEqual(run.options["build-fix-merged-1"].thread, { threadId: "thread-part-2:build-start" });
   assert.ok(exists(output.workingDir, "fixed.txt"), "and the fix ends in the parent folder");
   assert.ok(output.changedFiles.includes("fixed.txt"));
 });
