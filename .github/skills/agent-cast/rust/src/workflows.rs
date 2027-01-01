@@ -77,14 +77,14 @@ fn leading_number(text: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// The number in `const NAME = <number>`.
+/// The number in `const NAME = <number>;`. A calculation is none: its first number is not its value.
 pub fn constant(source: &str, name: &str) -> Option<u64> {
     let start = format!("const {name} =");
     let code = code(source);
     let rest = code
         .lines()
         .find_map(|line| line.trim_start().strip_prefix(&start));
-    rest.and_then(leading_number)
+    rest?.trim().strip_suffix(';')?.trim().parse().ok()
 }
 
 /// Every number written as `` `key`: <number> `` in a text for agents.

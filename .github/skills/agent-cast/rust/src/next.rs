@@ -23,12 +23,15 @@ const PAGE: usize = 500;
 /// Longer without an answer is an error.
 const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 const WAIT_PAUSE: Duration = Duration::from_secs(60);
+const MISSING: &str = "the t3 command is not there";
 
 pub struct Args<'a> {
     /// `<runtimeMode>/<interactionMode>` of the lead's thread.
     pub access: &'a str,
     pub run: Option<&'a str>,
     pub start_error: Option<&'a str>,
+    /// The `question` values, with commas, that the user has been told about.
+    pub asked: Option<&'a str>,
     pub wait: bool,
 }
 
@@ -52,6 +55,8 @@ struct Run {
 struct Decision {
     action: &'static str,
     reason: String,
+    /// What the user must settle in T3, as `<run>/<step>`.
+    question: Option<String>,
     cancel: Vec<String>,
     threads: Vec<Value>,
 }
@@ -60,32 +65,37 @@ fn decision(action: &'static str, reason: impl Into<String>) -> Decision {
     Decision {
         action,
         reason: reason.into(),
+        question: None,
         cancel: Vec::new(),
         threads: Vec::new(),
     }
 }
 
-fn without_a_run(args: &Args) -> Decision {
+fn without_a_run(args: &Args) -> Result<Decision, String> {
     if args.access != FULL_ACCESS {
-        return decision(
+        return Ok(decision(
             "use_skill",
             format!(
                 "this thread has {} access and T3 lets only full access start workflow runs",
                 args.access
             ),
-        );
+        ));
     }
-    match args.start_error {
-        Some(error) => decision(
+    let Some(error) = args.start_error else {
+        return Ok(decision("start", "no run yet: start the workflow"));
+    };
+    // The start may have worked and only its reply was lost. Without a list nobody can tell.
+    match t3(&["list", "--json", "--limit", "1"]) {
+        Err(e) if e != MISSING => Err(format!("the start failed ({error}) and {e}")),
+        _ => Ok(decision(
             "use_skill",
             format!("the workflow could not be started: {error}"),
-        ),
-        None => decision("start", "no run yet: start the workflow"),
+        )),
     }
 }
 
 /// `runs` is the run and then its child runs. The first rule that fits wins.
-fn open_or_ended(runs: &[Run], full_access: bool) -> Decision {
+fn open_or_ended(runs: &[Run], full_access: bool, asked: &[&str]) -> Decision {
     let run = &runs[0];
     let (status, detail) = (run.status.as_str(), run.detail.as_str());
     match status {
@@ -108,16 +118,20 @@ fn open_or_ended(runs: &[Run], full_access: bool) -> Decision {
     let live = || runs.iter().filter(|r| OPEN.contains(&r.status.as_str()));
     // A paused run without a time to resume, or of a removed version, never goes on by itself.
     let stuck = |r: &&Run| r.retired || (r.status == "paused" && !r.resumes);
-    if let Some(stuck) = live().find(stuck) {
+    let told = |question: &str| asked.contains(&question);
+    let pause = |r: &Run| format!("{}/paused", r.id);
+    if let Some(stuck) = live().find(|r| stuck(r) && (full_access || !told(&pause(r)))) {
         let reason = format!("run {} is paused for good", stuck.id);
         if !full_access {
-            return decision(
+            let mut ask = decision(
                 "ask_user",
                 format!(
                     "{reason}. A paused run can still wake up, so the user must cancel it first: t3 workflow cancel {} --reason \"{OUR_CANCEL} <why>\"",
                     run.id
                 ),
             );
+            ask.question = Some(pause(stuck));
+            return ask;
         }
         let mut cancel = decision("cancel_then_skill", reason);
         cancel.cancel.push(run.id.clone());
@@ -125,16 +139,20 @@ fn open_or_ended(runs: &[Run], full_access: bool) -> Decision {
     }
     // Before a pause that ends by itself: that one can take more than an hour.
     let mut questions = live().flat_map(|r| r.steps.iter().map(move |s| (r, s)));
-    if let Some((asking, step)) = questions.find(|(_, s)| s.kind == "ask" && s.open) {
-        return decision(
+    if let Some((asking, step)) =
+        questions.find(|(r, s)| s.kind == "ask" && s.open && !told(&format!("{}/{}", r.id, s.name)))
+    {
+        let mut ask = decision(
             "ask_user",
             format!(
                 "run {} has an open question in T3: {}",
                 asking.id, step.name
             ),
         );
+        ask.question = Some(format!("{}/{}", asking.id, step.name));
+        return ask;
     }
-    if let Some(paused) = live().find(|r| r.status == "paused") {
+    if let Some(paused) = live().find(|r| r.status == "paused" && r.resumes) {
         return decision(
             "wait",
             format!("run {} is paused and T3 resumes it", paused.id),
@@ -143,11 +161,13 @@ fn open_or_ended(runs: &[Run], full_access: bool) -> Decision {
     decision("wait", format!("the run is {status}"))
 }
 
-/// Every agent thread of the run and its child runs, each named at its first step.
+/// Every agent thread of the run and its child runs, each named at its first step: a part's builder at
+/// `build-start` of the part, not at a later step of the parent that used the thread again.
 fn threads(runs: &[Run]) -> Vec<Value> {
     let mut seen = BTreeSet::new();
-    let steps = runs
+    let steps = runs[1..]
         .iter()
+        .chain(&runs[..1])
         .flat_map(|r| r.steps.iter().map(move |s| (r, s)));
     steps
         .filter_map(|(run, step)| {
@@ -336,7 +356,10 @@ fn t3(args: &[&str]) -> Result<Value, String> {
             }
         }),
     };
-    let child = started.map_err(|e| format!("`{what}` did not start: {e}"))?;
+    let child = started.map_err(|e| match e.kind() {
+        ErrorKind::NotFound => MISSING.to_string(),
+        _ => format!("`{what}` did not start: {e}"),
+    })?;
     let (ok, out, err) = finish(child, ANSWER_LIMIT).map_err(|e| format!("`{what}`: {e}"))?;
     if !ok {
         let said = if err.is_empty() { &out } else { &err };
@@ -363,11 +386,12 @@ fn until_settled(
 
 pub fn command(args: &Args) -> i32 {
     let decided = match args.run {
-        None => Ok(without_a_run(args)),
+        None => without_a_run(args),
         Some(id) => {
+            let asked: Vec<&str> = args.asked.unwrap_or_default().split(',').collect();
             let look = || {
                 let runs = read(id)?;
-                let mut found = open_or_ended(&runs, args.access == FULL_ACCESS);
+                let mut found = open_or_ended(&runs, args.access == FULL_ACCESS, &asked);
                 found.threads = threads(&runs);
                 Ok(found)
             };
@@ -383,6 +407,7 @@ pub fn command(args: &Args) -> i32 {
             print_json(&json!({
                 "action": found.action,
                 "reason": found.reason,
+                "question": found.question,
                 "cancel": found.cancel,
                 "threads": found.threads,
             }));

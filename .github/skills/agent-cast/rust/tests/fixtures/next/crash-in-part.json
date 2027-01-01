@@ -293,7 +293,7 @@
     "run": {
       "runId": "run-part-1",
       "workflow": "plan-build-review-part",
-      "version": 10,
+      "version": 1,
       "title": "a task",
       "status": "completed",
       "detail": null,
@@ -473,7 +473,7 @@
     "run": {
       "runId": "run-part-2",
       "workflow": "plan-build-review-part",
-      "version": 10,
+      "version": 1,
       "title": "a task",
       "status": "paused",
       "detail": null,

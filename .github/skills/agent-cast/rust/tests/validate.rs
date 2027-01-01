@@ -635,6 +635,14 @@ fn a_shared_number_that_differs_in_one_place_is_caught() {
         }
     }
     assert_eq!(validate(&sandbox, &[]).0, 0, "every fault was taken out");
+    // The first number of a calculation is not its value.
+    edit(
+        &sandbox,
+        MAIN,
+        "const MAX_CHECK_RETRIES = 2;",
+        "const MAX_CHECK_RETRIES = 2 + 1;",
+    );
+    caught(&sandbox, "has no MAX_CHECK_RETRIES");
 }
 
 #[test]

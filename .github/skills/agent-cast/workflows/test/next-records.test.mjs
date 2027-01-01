@@ -26,7 +26,7 @@ const shown = (world) => {
     run: {
       runId: idOf(world),
       workflow: world.child ? world.workflow : "plan-build-review",
-      version: 10,
+      version: world.child ? 1 : 10,
       title: "a task",
       status,
       detail: clean(outcome?.reason),

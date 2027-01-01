@@ -21,7 +21,7 @@ const USAGE: &str = "usage: agent-cast <command>
   validate [--root D] [--capabilities F] [--workflow F]
   fingerprint [DIR]
   install [--update-workflows]
-  next --access RUNTIME/INTERACTION [--run ID] [--start-error TEXT] [--wait]
+  next --access RUNTIME/INTERACTION [--run ID] [--start-error TEXT] [--asked QUESTION,...] [--wait]
   models";
 
 pub struct Paths {
@@ -133,7 +133,7 @@ fn run(args: &[String], paths: &Paths) -> Option<i32> {
         "next" => {
             let wait = rest.iter().any(|a| a == "--wait");
             let rest: Vec<String> = rest.iter().filter(|a| *a != "--wait").cloned().collect();
-            let flags = flags(&rest, &["--access", "--run", "--start-error"])?;
+            let flags = flags(&rest, &["--access", "--run", "--start-error", "--asked"])?;
             let access = flags.get("--access").copied()?;
             access
                 .split_once('/')
@@ -142,6 +142,7 @@ fn run(args: &[String], paths: &Paths) -> Option<i32> {
                 access,
                 run: flags.get("--run").copied(),
                 start_error: flags.get("--start-error").copied(),
+                asked: flags.get("--asked").copied(),
                 wait,
             }))
         }

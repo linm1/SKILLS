@@ -124,6 +124,22 @@ fn a_refused_start_uses_the_skill() {
 }
 
 #[test]
+fn a_failed_start_without_a_readable_list_is_unknown_and_a_missing_t3_is_not() {
+    let args = ["--access", FULL, "--start-error", "no reply"];
+    let sandbox = t3(&[]);
+    fs::remove_file(sandbox.path("t3/list.json")).unwrap();
+    unreadable_with(&sandbox, &args, "no reply");
+    let gone = output(
+        sandbox
+            .command(&sandbox.exe())
+            .env("T3CODE_CLI_PATH", sandbox.path("t3/none.exe"))
+            .arg("next")
+            .args(args),
+    );
+    assert_eq!(gone.json()["action"], "use_skill", "{}", gone.stderr);
+}
+
+#[test]
 fn a_lost_reply_that_turns_out_to_have_started_follows_the_run() {
     let sandbox = t3(&fixture("crash-in-part"));
     let args = [
@@ -235,7 +251,11 @@ fn wait_returns_at_once_when_there_is_nothing_to_wait_for() {
 // ── What cannot be read is not a failure ──
 
 fn unreadable(sandbox: &Sandbox, needle: &str) {
-    let out = next(sandbox, &["--access", FULL, "--run", "run"]);
+    unreadable_with(sandbox, &["--access", FULL, "--run", "run"], needle);
+}
+
+fn unreadable_with(sandbox: &Sandbox, args: &[&str], needle: &str) {
+    let out = next(sandbox, args);
     assert_eq!(out.code, 1, "{needle}: {}{}", out.stdout, out.stderr);
     assert_eq!(out.stdout, "", "{needle}: no action at all");
     assert!(out.stderr.contains(needle), "{needle:?}: {}", out.stderr);
@@ -296,6 +316,58 @@ fn threads_name_the_builder_of_a_part_that_was_built() {
     let ids: Vec<&str> = threads.iter().map(|t| text(&t["threadId"])).collect();
     let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
     assert_eq!(ids.len(), unique.len(), "{json}");
+}
+
+#[test]
+fn a_builder_that_the_parent_used_again_is_still_named_at_its_part() {
+    let mut records = fixture("crash-in-part");
+    records[0]["steps"].as_array_mut().unwrap().push(
+        json!({"name": "build-join-2", "kind": "agent", "endedAt": null, "threadId": "thread-part-1:build-start"}),
+    );
+    let (_, json) = about(&records, FULL);
+    let named: Vec<&Value> = json["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["threadId"] == "thread-part-1:build-start")
+        .collect();
+    assert_eq!(named.len(), 1, "{json}");
+    assert_eq!(named[0]["step"], "build-start");
+    assert_eq!(named[0]["runId"], "run-part-1");
+}
+
+#[test]
+fn what_the_user_was_told_is_not_told_again_but_something_new_is() {
+    let mut records = fixture("blocked-asking");
+    let (_, json) = about(&records, FULL);
+    let first = text(&json["question"]).to_string();
+    let with = |records: &[Value], asked: &str, access: &str| {
+        let args = ["--access", access, "--run", "run", "--asked", asked];
+        decided(&t3(records), &args)
+    };
+    assert_eq!(with(&records, &first, FULL).0, "wait");
+    records[0]["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "another", "kind": "ask", "endedAt": null, "threadId": null}));
+    let (action, json) = with(&records, &first, FULL);
+    assert_eq!(
+        (action.as_str(), &json["question"]),
+        ("ask_user", &json!("run/another"))
+    );
+    assert_eq!(
+        with(&records, &format!("{first},run/another"), FULL).0,
+        "wait"
+    );
+
+    let stuck = set(fixture("crash-in-part"), 2, "resumesAt", Value::Null);
+    let (_, json) = about(&stuck, "auto/default");
+    assert_eq!(json["question"], "run-part-2/paused");
+    assert_eq!(with(&stuck, "run-part-2/paused", "auto/default").0, "wait");
+    assert_eq!(
+        with(&stuck, "run-part-2/paused", FULL).0,
+        "cancel_then_skill"
+    );
 }
 
 #[test]
