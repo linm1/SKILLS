@@ -22,7 +22,7 @@ Mark each item with a level:
 - High: wrong money amounts, data loss, privilege escalation, wrong messages sent, broken external contracts, or a production incident.
 - Medium: a clear behavior defect, a missed place of the same kind that must change together, a gap in state or recovery, or a clear conflict with the goal in the task.
 - Low: possible improvements, weak tests, or edge cases that need several unlikely conditions together. For reference only.
-For each item, state how it happens with the project as it is used now. If you cannot say how it happens, do not report it. Do not report code style. Merge issues with the same root cause into one item: state what the class of issue is, list every place of that kind and how it shows, and use the most severe level among them. For tests, check only whether a test really tests what it claims. Do not nitpick line by line. Do not report ordinary test code as high risk.
+For each item, state how it happens with the project as it is used now. If you cannot say how it happens, do not report it. Do not report code style. Report silent failure masking, unchecked boundary assumptions, confession comments papering over a fixable defect, or bug fixes missing regression assertions when you can show how they fail. Merge issues with the same root cause into one item: state what the class of issue is, list every place of that kind and how it shows, and use the most severe level among them. For tests, check only whether a test really tests what it claims. Do not nitpick line by line. Do not report ordinary test code as high risk.
 Write the list in your last reply, in the format below. If there are no issues, write "No issues found".
 N. [High/Medium/Low] file:line and the issue
    How it happens: ...

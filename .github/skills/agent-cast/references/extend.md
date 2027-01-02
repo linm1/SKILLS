@@ -97,4 +97,4 @@ Strong models often do this unasked. Weaker models without these rules split one
 
 ## Continuous integration & Drift Watch
 
-This skill is for on-demand help during local work. For durable multi-stage pipelines use `~/.t3/workflows/plan-build-review.ts` (v11; v8, v9 and v10 stay registered until their open runs end), and for zero-token daily casting/symlink drift checks use `~/.t3/workflows/cast-drift-watch.ts` (v3, daily at 09:00: ends with 0 LLM tokens when `validate` passes, asks when it does not; it reads T3's own model list and needs no saved `capabilities.json`).
+This skill is for on-demand help during local work. For durable multi-stage pipelines use `~/.t3/workflows/plan-build-review.ts` (v12; v8, v9, v10 and v11 stay registered until their open runs end), and for zero-token daily casting/symlink drift checks use `~/.t3/workflows/cast-drift-watch.ts` (v3, daily at 09:00: ends with 0 LLM tokens when `validate` passes, asks when it does not; it reads T3's own model list and needs no saved `capabilities.json`).

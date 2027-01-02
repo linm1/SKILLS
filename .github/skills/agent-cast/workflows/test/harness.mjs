@@ -327,9 +327,9 @@ const inVersions = (versions) => (name, ...rest) => {
     });
   }
 };
-export const shared = inVersions([8, 9, 10, 11]);
+export const shared = inVersions([8, 9, 10, 11, 12]);
 /** A test of what a new run does, and what open runs of versions 9 and 10 do. */
-export const current = inVersions([9, 10, 11]);
+export const current = inVersions([9, 10, 11, 12]);
 
 let count = 0;
 /** A home folder, a project with one commit, and a run of the workflow in it. */

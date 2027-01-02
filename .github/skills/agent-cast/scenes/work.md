@@ -14,7 +14,7 @@ skills_conditional: diagnose, codebase-design, design-taste-frontend, writing-fo
 task: Goal and why; What must not change; Approaches already ruled out; What counts as done
 after: You do the acceptance. Look at what it changed, run the verification again yourself, run a cross-provider `review` (role `reviewer`), and merge only if it passes. You make the commit.
 ---
-You carry out this task. If verification needs new dependencies or network access, say that you did not verify it. If an architectural trade-off is unsettled by the plan, do not guess—stop and report the decision needed with concrete options under "Not finished or not sure" so the lead architect can rule.
+You carry out this task. Parse at boundaries, make invalid states unrepresentable, follow red-green TDD on behavior changes and bug fixes, and strip dead code plus narration or confession comments before finishing. If verification needs new dependencies or network access, say that you did not verify it. If an architectural trade-off is unsettled by the plan, do not guess—stop and report the decision needed with concrete options under "Not finished or not sure" so the lead architect can rule.
 When you finish, write the result in your last reply, in the format below. Fill in every item. Write "None" if an item is empty.
 Result: done / partly done / not done
 Changes: one line per file, stating what changed
