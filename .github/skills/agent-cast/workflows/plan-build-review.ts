@@ -777,7 +777,7 @@ function parseStagedEntries(raw: string, unborn: boolean): Map<string, string> {
 }
 
 /** Captures HEAD commit plus working-tree and index state so staged-only edits cannot hide. */
-async function checkoutFiles(dir: string): Promise<CheckoutFiles> {
+async function checkoutFiles(dir: string, includeIndex = false): Promise<CheckoutFiles> {
   const probe = await runGit(dir, ["rev-parse", "--is-inside-work-tree", "--show-toplevel"], CHECK_GIT_TIMEOUT_MS);
   const [insideLine, topLine] = probe.stdout.split(/\r?\n/);
   const top = topLine?.trim() ?? "";
@@ -791,18 +791,12 @@ async function checkoutFiles(dir: string): Promise<CheckoutFiles> {
   };
   const head = await runGit(top, ["rev-parse", "--verify", "--quiet", "HEAD"], CHECK_GIT_TIMEOUT_MS);
   const commit = head.stdout.trim();
-  const [editedRaw, stagedRaw, addedRaw] = commit
-    ? await Promise.all([
-        git(["diff", "--name-only", "--no-renames", "-z", "HEAD"]),
-        git(["diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z", "HEAD"]),
-        git(["ls-files", "-z", "--others", "--exclude-standard"]),
-      ])
-    : await Promise.all([
-        Promise.resolve(""),
-        git(["ls-files", "--stage", "-z"]),
-        git(["ls-files", "-z", "--others", "--exclude-standard"]),
-      ]);
-  const staged = parseStagedEntries(stagedRaw, !commit);
+  const [editedRaw, stagedRaw, addedRaw] = await Promise.all([
+    commit ? git(["diff", "--name-only", "--no-renames", "-z", "HEAD"]) : includeIndex ? Promise.resolve("") : git(["ls-files", "-z"]),
+    includeIndex ? git(commit ? ["diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z", "HEAD"] : ["ls-files", "--stage", "-z"]) : Promise.resolve(""),
+    git(["ls-files", "-z", "--others", "--exclude-standard"]),
+  ]);
+  const staged = includeIndex ? parseStagedEntries(stagedRaw, !commit) : new Map<string, string>();
   const names = [...new Set([...parseNullDelimitedPaths(editedRaw), ...staged.keys(), ...parseNullDelimitedPaths(addedRaw)])];
   const files: CheckoutFiles["files"] = new Map();
   for (let i = 0; i < names.length; i += HASH_BATCH_SIZE) {
@@ -831,11 +825,11 @@ function existingAncestor(dir: string): string {
   return folder;
 }
 
-async function runApprovedChecks(commands: readonly string[], targetDir: string, projectDir: string): Promise<ChecksT> {
+async function runApprovedChecks(commands: readonly string[], targetDir: string, projectDir: string, includeIndex = false): Promise<ChecksT> {
   const inside = await runGit(projectDir, ["rev-parse", "--show-prefix"]);
   if (!inside.ok) throw new Error(`git rev-parse failed in ${projectDir}: ${inside.stderr.trim()}`);
   const cwd = isSamePath(targetDir, projectDir) ? targetDir : path.join(targetDir, inside.stdout.trim());
-  const before = await checkoutFiles(targetDir);
+  const before = await checkoutFiles(targetDir, includeIndex);
   const results: CheckRunT[] = [];
   if (!isDir(cwd)) {
     for (const command of commands) {
@@ -844,7 +838,7 @@ async function runApprovedChecks(commands: readonly string[], targetDir: string,
   } else {
     for (const command of commands) results.push(await runCheck(command, cwd));
   }
-  const after = await checkoutFiles(targetDir);
+  const after = await checkoutFiles(targetDir, includeIndex);
   const changed = changedFiles(before, after);
   return {
     state: results.every((run) => run.passed) && changed.length === 0 ? "passed" : "failed",
@@ -1066,27 +1060,37 @@ const SKILL_TRIGGERS_V5: Record<string, readonly string[]> = {
 
 const getGlobalSkillsRoot = () => path.join(os.homedir(), ".agents", "skills");
 
+function isModelInvocationDisabled(skillFile: string): boolean {
+  const fd = fs.openSync(skillFile, "r");
+  try {
+    const chunks: Buffer[] = [], buf = Buffer.alloc(4096);
+    const disables = (front: string) => /^disable-model-invocation:\s*true\b/m.test(front);
+    let rest = "";
+    for (let total = 0; total < 65536; ) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, 65536 - total), total);
+      if (n <= 0) break;
+      chunks.push(Buffer.from(buf.subarray(0, n))); total += n;
+      const text = Buffer.concat(chunks).toString("utf8").replace(/^\uFEFF/, "");
+      const open = /^---[ \t]*\r?\n/.exec(text);
+      if (!open) return false;
+      rest = text.slice(open[0].length);
+      const close = /^---[ \t]*(?:\r?\n|$)/m.exec(rest);
+      if (close) return disables(rest.slice(0, close.index));
+    }
+    return disables(rest);
+  } finally { fs.closeSync(fd); }
+}
+
 function listAvailableSkillNames(skillsRoot: string): string[] {
   try {
     const out: string[] = [];
-    const buf = Buffer.alloc(600);
     for (const entry of fs.readdirSync(skillsRoot, { withFileTypes: true })) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-      let fd: number | undefined;
-      try {
-        fd = fs.openSync(path.join(skillsRoot, entry.name, "SKILL.md"), "r");
-        const bytes = fs.readSync(fd, buf, 0, 600, 0);
-        if (!/^disable-model-invocation:\s*true\b/m.test(buf.toString("utf8", 0, bytes))) out.push(entry.name);
-      } catch {
-        continue;
-      } finally {
-        if (fd !== undefined) fs.closeSync(fd);
-      }
+      try { if (!isModelInvocationDisabled(path.join(skillsRoot, entry.name, "SKILL.md"))) out.push(entry.name); }
+      catch { continue; }
     }
     return out.sort((a, b) => a.localeCompare(b));
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 
 function selectSkillsForStage(stage: SkillStageV5, taskText: string, availableSkills: readonly string[], extraSkills?: readonly string[]): string[] {
@@ -1136,13 +1140,14 @@ function buildScoutBriefV5(task: string, lens: { label: string; focus: string },
   ].join("\n");
 }
 
-function buildNeonPlanOptionsBriefV5(task: string, scouts: readonly LabeledScout[], skills: readonly string[], snapshot?: RepoSnapshotV5T): string {
+function buildNeonPlanOptionsBriefV5(task: string, scouts: readonly LabeledScout[], skills: readonly string[], snapshot?: RepoSnapshotV5T, pstackRules = false): string {
   return [
     "You are Gemini Neon (Planning Co-Pilot & Options Adviser). Draft an independent set of architectural options and your blind recommendation BEFORE seeing Claude Opus's draft.",
     "", "Rules:",
     "- Do NOT edit any files or make commits. Read-only planning.",
     "- Propose 2 to 4 concrete options with pros, cons, blast radius, and reversibility.",
     "- Ground every premise in verified files/lines (`factsChecked`) and list anything unverified under `factsAssumed`.",
+    ...(pstackRules ? PSTACK_PLAN_RULES : []),
     ...formatAttachedSkillsBlock(skills, snapshot?.skillsRoot ?? ""),
     ...formatSnapshotBlock(snapshot),
     "", "Task:", task, "", "Parallel Scout Reports (Haiku + Helium):", formatScoutReports(scouts),
@@ -1210,10 +1215,11 @@ function buildOpusFactReviseBriefV5(factCheck: FactCheckT, neonOptions: NeonOpti
   ].join("\n");
 }
 
-function buildNeonFactOptionsBriefV5(task: string, plan: PlanT, factCheck: FactCheckT, round: number, skills: readonly string[], snapshot?: RepoSnapshotV5T): string {
+function buildNeonFactOptionsBriefV5(task: string, plan: PlanT, factCheck: FactCheckT, round: number, skills: readonly string[], snapshot?: RepoSnapshotV5T, pstackRules = false): string {
   return [
     `Codex Sol flagged blocking issues on round ${round}. Provide 2 to 4 concrete options for Claude Opus to resolve these blockers cleanly.`,
     "Do NOT edit any repository files.",
+    ...(pstackRules ? PSTACK_PLAN_RULES : []),
     ...formatAttachedSkillsBlock(skills, snapshot?.skillsRoot ?? ""),
     ...formatSnapshotBlock(snapshot),
     "", "Original Task:", task, "", "Current Plan Summary:", plan.summary,
@@ -1346,9 +1352,24 @@ function unmatchedBy<T>(lines: readonly T[], other: readonly T[], keyOf: (item: 
   });
 }
 
+function unmatchedLost(removed: readonly ChangedLine[], added: readonly ChangedLine[]): Set<ChangedLine> {
+  const key = (l: ChangedLine) => `${lostKind(l)}\0${l.text}`;
+  const testCopies = new Map<string, number>(), fileCopies = new Map<string, number>();
+  for (const l of added) {
+    if (lostKind(l) === null) continue;
+    const [map, k] = isTestFile(l.file) ? [testCopies, key(l)] : [fileCopies, `${l.file}\0${key(l)}`];
+    map.set(k, (map.get(k) ?? 0) + 1);
+  }
+  const take = (map: Map<string, number>, k: string) => { const n = map.get(k) ?? 0; if (n <= 0) return false; map.set(k, n - 1); return true; };
+  const gone = new Set<ChangedLine>();
+  for (const l of removed) if (lostKind(l) !== null && isTestFile(l.file) && !take(testCopies, key(l))) gone.add(l);
+  for (const l of removed) if (lostKind(l) !== null && !isTestFile(l.file) && !take(fileCopies, `${l.file}\0${key(l)}`) && !take(testCopies, key(l))) gone.add(l);
+  return gone;
+}
+
 function weakenedFlags({ removed, added, deleted, renamed }: ChangedLines, pstackRules: boolean): WeakenedFlagT[] {
   const goneRaw = new Set(unmatchedBy(removed, added, (l) => l.text));
-  const goneLost = new Set(unmatchedBy(removed.filter((l) => lostKind(l) !== null), added.filter((l) => lostKind(l) !== null), (l) => `${lostKind(l)}\0${l.text}`));
+  const goneLost = pstackRules ? unmatchedLost(removed, added) : goneRaw;
   const deletedTests = new Set(deleted.filter(isTestFile));
   const flaggedDeleted = new Set<string>();
   const flags: WeakenedFlagT[] = [];
@@ -1383,17 +1404,19 @@ function unquoteGitPath(raw: string): string {
   const s = raw.replace(/\t$/, "");
   if (!s.startsWith('"') || !s.endsWith('"') || s.length < 2) return s;
   const bytes: number[] = [];
+  const pushChar = (idx: number): number => {
+    const cp = s.codePointAt(idx)!;
+    bytes.push(...Buffer.from(String.fromCodePoint(cp), "utf8"));
+    return cp > 0xffff ? 1 : 0;
+  };
   for (let i = 1; i < s.length - 1; i++) {
-    if (s[i] !== "\\" || i + 1 >= s.length - 1) { bytes.push(...Buffer.from(s[i], "utf8")); continue; }
+    if (s[i] !== "\\" || i + 1 >= s.length - 1) { i += pushChar(i); continue; }
     const next = s[++i];
     if (next >= "0" && next <= "7" && i + 2 < s.length - 1 && /^[0-7]{2}$/.test(s.slice(i + 1, i + 3))) {
       bytes.push(parseInt(s.slice(i, i + 3), 8));
       i += 2;
-    } else if (next in C_ESCAPES) {
-      bytes.push(C_ESCAPES[next]);
-    } else {
-      bytes.push(...Buffer.from(next, "utf8"));
-    }
+    } else if (next in C_ESCAPES) bytes.push(C_ESCAPES[next]);
+    else i += pushChar(i);
   }
   return Buffer.from(bytes).toString("utf8");
 }
@@ -1620,12 +1643,12 @@ function isInsideRepository(dir: string): boolean {
   }
 }
 
-async function storeFilesInGit(dir: string): Promise<StoredFilesT | null> {
+async function storeFilesInGit(dir: string, includeIndex = false): Promise<StoredFilesT | null> {
   const target = isDir(dir) ? dir : isInsideRepository(dir) ? existingAncestor(dir) : "";
   if (!target) return null;
   const probe = await runGit(target, ["rev-parse", "--is-inside-work-tree"], CHECK_GIT_TIMEOUT_MS);
   if (probe.ok && probe.stdout.trim() === "true") {
-    const state = await checkoutFiles(target);
+    const state = await checkoutFiles(target, includeIndex);
     return { commit: state.commit, files: [...state.files].map(([name, id]) => ({ name, id })) };
   }
   if (!isInsideRepository(dir)) return null;
@@ -1681,15 +1704,16 @@ function declaredPath(file: string): string {
 }
 const pathsOverlap = (a: string, b: string) => a === "" || b === "" || a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 
-function whyNotSplit(parts: readonly PartT[]): string | null {
+function whyNotSplit(parts: readonly PartT[], pstack: boolean): string | null {
+  const idOf = (id: string) => (pstack ? id.trim() : id); // before v12 ids are compared exactly, here and when parts are scheduled
   const independent = parts.filter((part) => part.dependsOn.length === 0);
   if (independent.length < 2) return "fewer than 2 parts can be built at the same time";
   const ids = new Set<string>();
   for (const part of parts) {
-    const id = part.id.trim();
-    if (!id || ids.has(id)) return "a part id is empty or used twice";
+    const id = idOf(part.id);
+    if (!id.trim() || ids.has(id)) return "a part id is empty or used twice";
     const name = onOneLine(id);
-    if (part.dependsOn.some((dep) => !ids.has(dep.trim()))) return `part ${name} depends on something that is not an earlier part`;
+    if (part.dependsOn.some((dep) => !ids.has(idOf(dep)))) return `part ${name} depends on something that is not an earlier part`;
     ids.add(id);
     if (!part.files.some((file) => file.trim())) return `part ${name} names no files`;
     const absolute = part.files.find((file) => /^\s*([\\/~]|[a-z]:)/i.test(file));
@@ -1707,7 +1731,7 @@ function whyNotSplit(parts: readonly PartT[]): string | null {
   return null;
 }
 
-function whyOneWorker(run: { depth: Depth; useWorktree: boolean; linked: boolean; isGitRepo: boolean; workers: number; factCheckRounds: number; factCheck: FactCheckV10T; plan: PlanV10T }): string | null {
+function whyOneWorker(run: { depth: Depth; useWorktree: boolean; linked: boolean; isGitRepo: boolean; workers: number; factCheckRounds: number; factCheck: FactCheckV10T; plan: PlanV10T; pstack: boolean }): string | null {
   const parts = run.plan.parts ?? [];
   if (run.depth === "small") return "this is a small job";
   if (!run.useWorktree) return 'the build runs in the project folder (workspace "root")';
@@ -1718,7 +1742,7 @@ function whyOneWorker(run: { depth: Depth; useWorktree: boolean; linked: boolean
   if (run.factCheck.verdict !== "approved") return "the last fact-check did not approve the plan";
   if (parts.length === 0) return `the plan did not split the work into parts${run.plan.splitReason ? `: ${onOneLine(run.plan.splitReason)}` : ""}`;
   if (!run.factCheck.splitSafe) return `the fact-checker judged the split unsafe: ${onOneLine(run.factCheck.splitProblem)}`;
-  return whyNotSplit(parts);
+  return whyNotSplit(parts, run.pstack);
 }
 
 const OBJECT_ID = /^[0-9a-f]{40,64}$/;
@@ -1810,14 +1834,32 @@ async function caseClashes(dir: string, base: string, tree: string): Promise<str
 }
 
 const hasMarkers = (text: string, ...commits: string[]) => new RegExp(`^(<+|>+) (${commits.join("|")})`, "m").test(text);
-const RAW_MARKER_LINE = /^([<=|>])\1{6,}(?: |$)/;
-function markerCounts(text: string): Record<string, number> {
-  const counts: Record<string, number> = { "<": 0, "|": 0, "=": 0, ">": 0 };
-  for (const line of text.split(/\r?\n/)) {
-    const m = RAW_MARKER_LINE.exec(line);
-    if (m) counts[m[1]] += 1;
+function addedMarkerLines(diff: string, marker: RegExp): Set<number> {
+  const lines = new Set<number>();
+  let lineNo = 0;
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) { lineNo = 0; continue; }
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (hunk) { lineNo = Number(hunk[1]); continue; }
+    if (lineNo > 0 && line.startsWith("+")) { if (marker.test(line.slice(1))) lines.add(lineNo); lineNo += 1; }
   }
-  return counts;
+  return lines;
+}
+function joinMarkers(joinText: string, ours: string, theirs: string): { lines: Set<number>; minWidth: number } {
+  const openRe = new RegExp(`^(<+) ${ours}(?: |$)`);
+  const lines = new Set<number>();
+  let w = 0, minWidth = 7, separators: number[] = []; // two in one conflict: one is a heading, so neither counts here
+  joinText.split(/\r?\n/).forEach((line, i) => {
+    if (w === 0) { const m = openRe.exec(line); if (m) { w = m[1].length; separators = []; minWidth = Math.min(minWidth, w); lines.add(i + 1); } }
+    else if (line === "=".repeat(w)) separators.push(i + 1); else if (line.startsWith("|".repeat(w)) && (line.length === w || line[w] === " ")) lines.add(i + 1);
+    else if (line.startsWith(`${">".repeat(w)} ${theirs}`) && (line.length === w + 1 + theirs.length || line[w + 1 + theirs.length] === " ")) { lines.add(i + 1); if (separators.length === 1) lines.add(separators[0]); w = 0; }
+  });
+  return { lines, minWidth: Math.max(1, minWidth) };
+}
+function hasSurvivingMarker(diff: string, markers: ReadonlySet<number>): boolean {
+  if (markers.size === 0) return false;
+  const ranges = [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/gm)].map((m) => [Number(m[1]), m[2] === undefined ? 1 : Number(m[2])]);
+  return [...markers].some((n) => !ranges.some(([s, c]) => c > 0 && n >= s && n < s + c));
 }
 
 async function blobId(dir: string, rev: string, file: string): Promise<string> {
@@ -1908,7 +1950,6 @@ async function checkJoined(dir: string, join: JoinPlanT, files: readonly string[
   const open: { file: string; problem: string }[] = [];
   const resolutions: { file: string; resolution: string }[] = [];
   const commit = await snapshotWorktree(dir, join.tree);
-  let baseRev: string | undefined;
   const readBlob = async (rev: string, file: string) => {
     const res = await gitWithEnv(dir, ["cat-file", "blob", `${rev}:${file}`], process.env);
     return res.ok ? res.stdout : "";
@@ -1919,12 +1960,16 @@ async function checkJoined(dir: string, join: JoinPlanT, files: readonly string[
     if (resolution) resolutions.push({ file, resolution });
     let marked = hasMarkers(text, join.ours, join.theirs);
     if (!marked) {
-      const counts = markerCounts(text);
-      if (Object.values(counts).some((n) => n > 0)) {
-        baseRev ??= (await mustGit(dir, ["merge-base", join.ours, join.theirs])).trim();
-        const [baseText, oursText, theirsText] = await Promise.all([readBlob(baseRev, file), readBlob(join.ours, file), readBlob(join.theirs, file)]);
-        const [bc, oc, tc] = [markerCounts(baseText), markerCounts(oursText), markerCounts(theirsText)];
-        marked = ["<", "|", "=", ">"].some((k) => counts[k] > bc[k] + Math.max(0, oc[k] - bc[k]) + Math.max(0, tc[k] - bc[k]));
+      const { lines: markerLines, minWidth } = joinMarkers(await readBlob(join.tree, file), join.ours, join.theirs);
+      const rawMarker = new RegExp(`^(?:([<|>])\\1{${minWidth - 1},}(?: |$)|={${minWidth},}$)`);
+      if (text.split(/\r?\n/).some((line) => rawMarker.test(line))) {
+        const diffArgs = (rev: string) => ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--text", "--inter-hunk-context=0", "-U0", rev, commit, "--", file];
+        const [oursDiff, theirsDiff, joinDiff] = await Promise.all([
+          mustGit(dir, diffArgs(join.ours)), mustGit(dir, diffArgs(join.theirs)),
+          markerLines.size > 0 ? mustGit(dir, diffArgs(join.tree)) : Promise.resolve(""),
+        ]);
+        const [vsOurs, vsTheirs] = [addedMarkerLines(oursDiff, rawMarker), addedMarkerLines(theirsDiff, rawMarker)];
+        marked = hasSurvivingMarker(joinDiff, markerLines) || [...vsOurs].some((lineNo) => vsTheirs.has(lineNo));
       }
     }
     if (marked) open.push({ file, problem: "still has conflict markers" });
@@ -1960,12 +2005,12 @@ function buildJoinBrief(join: JoinPlanT, partId: string, parentDir: string): str
 
 // ── Stray watch & build unit ───────────────────────────────────────────────────
 
-function strayWatch(found: StrayT[]) {
+function strayWatch(found: StrayT[], includeIndex = false) {
   const last = new Map<string, StoredFilesT>();
   const look = Effect.fn(function* (stepName: string, folder: string, during: string | null, where: () => Promise<string>) {
     const seen = yield* step(stepName, { returns: StrayLook }, Effect.promise(async () => {
       const dir = await where();
-      const state = dir ? await storeFilesInGit(dir) : null;
+      const state = dir ? await storeFilesInGit(dir, includeIndex) : null;
       const before = last.get(dir);
       const files = during && before && state ? await namesChanged(dir, before, asCheckoutFiles(state)) : [];
       return { dir, state, files };
@@ -1990,11 +2035,12 @@ const formatStray = (found: readonly StrayT[]) =>
   ];
 
 const judgeWhole = (checks: ChecksT): JudgedT => ({ failing: checks.state === "failed", checks, waited: [], held: [], ignored: [] });
-function judgePart(checks: ChecksT, build: BuildT, partId: string, partIds: readonly string[], approved: readonly string[]): JudgedT {
+function judgePart(checks: ChecksT, build: BuildT, partId: string, partIds: readonly string[], approved: readonly string[], pstack = false): JudgedT {
+  const same = (a: string, b: string) => (pstack ? a.trim() === b.trim() : a === b);
   const listed = new Map<string, WaitedT>();
   const ignored: WaitedT[] = [];
   for (const entry of (build as typeof PartBuildResult.Type).waitsForMerge ?? []) {
-    if (approved.includes(entry.command) && entry.part !== partId && partIds.includes(entry.part)) listed.set(entry.command, entry);
+    if (approved.includes(entry.command) && !same(entry.part, partId) && partIds.some((id) => same(id, entry.part))) listed.set(entry.command, entry);
     else ignored.push(entry);
   }
   const held = checks.state === "failed" ? checks.runs.filter((run) => !run.passed && run.exitCode !== null && listed.has(run.command)) : [];
@@ -2035,22 +2081,22 @@ async function checkPartWork(
   const projectDir = resolveProjectCheckoutDir(projectRef);
   const top = (await mustGit(projectDir, ["rev-parse", "--show-toplevel"])).trim();
   if (isSamePath(dir, top) || isSamePath(dir, projectDir)) return { dir, problem: "it worked in the project folder, not in a worktree of its own" };
+  const from = (await mustGit(dir, ["merge-base", "HEAD", part.base])).trim();
+  const inWorktree = await namesBetween(dir, from, await snapshotWorktree(dir));
+  const worktreeSet = new Set(inWorktree.map(foldName));
   const prefix = relativeName(top, projectDir);
   const reported = new Set(
     build.changedFiles.flatMap((file) => {
-      const fromDir = relativeName(dir, file);
-      const fromTop = relativeName(top, file);
-      const fromSub = relativeName(projectDir, file);
-      return [fromDir, fromTop, ...(prefix && !fromSub.startsWith("../") ? [`${prefix}/${fromSub}`] : [])];
+      const raw = file.trim().replace(/\\/g, "/");
+      const isAbs = path.isAbsolute(raw) || (process.platform === "win32" && /^\/[a-z]\//i.test(raw));
+      const [fromDir, fromTop, fromSub] = [relativeName(dir, file), relativeName(top, file), relativeName(projectDir, file)];
+      const addPrefixed = prefix && !isAbs && ![fromDir, `${prefix}/${fromSub}`].some((f) => worktreeSet.has(foldName(f))) && fromSub !== ".." && !fromSub.startsWith("../") && !foldName(fromSub).startsWith(foldName(`${prefix}/`));
+      return [fromDir, fromTop, ...(addPrefixed ? [`${prefix}/${fromSub}`] : [])];
     }).map(foldName),
   );
-  const misplaced = found.filter((c) => c.folder === "project folder").flatMap((c) => c.files).filter((file) => {
-    const sub = relativeName(projectDir, path.join(top, file));
-    return reported.has(foldName(file)) || isDeclared(file, part.files) || (sub !== file && !sub.startsWith("../") && isDeclared(sub, part.files));
-  });
+  const misplaced = found.filter((c) => c.folder === "project folder").flatMap((c) => c.files).filter((file) => reported.has(foldName(file)) || isDeclared(file, part.files));
   if (misplaced.length > 0) return { dir, problem: `it worked in the project folder: ${nameFiles(misplaced)}` };
-  const from = (await mustGit(dir, ["merge-base", "HEAD", part.base])).trim();
-  return { dir, problem: (await namesBetween(dir, from, await snapshotWorktree(dir))).length > 0 ? null : "its worktree has no change" };
+  return { dir, problem: inWorktree.length > 0 ? null : "its worktree has no change" };
 }
 
 function buildPartStartBlock(part: PartT, others: readonly PartT[]): string[] {
@@ -2303,7 +2349,7 @@ const buildAndReview = Effect.fn(function* (unit: BuildUnit) {
       if (!repoSnapshot.isGitRepo) return notRun("The project is not in a git repository, so the workflow cannot tell which files a check covered.");
       const trusted = await trustedCheckout();
       if (!trusted.checkoutVerified) return notRun(`The builder's checkout could not be verified, so nothing was run in it. ${trusted.warning ?? ""}`.trim());
-      const result = await runApprovedChecks(approved.commands, trusted.targetDir, approved.projectDir);
+      const result = await runApprovedChecks(approved.commands, trusted.targetDir, approved.projectDir, pstack);
       return v8 ? result : { ...result, reason: onOneLine(result.reason) };
     }));
   const checksCouldNotRun = (result: ChecksT) => result.state === "not_run" && approved.commands.length > 0;
@@ -2347,7 +2393,7 @@ const buildAndReview = Effect.fn(function* (unit: BuildUnit) {
           if (buildEnv) return null;
           const trusted = await trustedCheckout();
           const dir = roundChecks.filesHash && isDir(roundChecks.workingDir) ? roundChecks.workingDir : trusted.checkoutVerified ? trusted.targetDir : "";
-          const state = dir ? await storeFilesInGit(dir) : null;
+          const state = dir ? await storeFilesInGit(dir, pstack) : null;
           return state && { dir, state };
         }));
     const reviewedCommit = part && reviewed ? yield* step(named(`reviewed-commit-${round}`), { returns: Schema.String }, Effect.promise(() => snapshotWorktree(reviewed.dir))) : "";
@@ -2401,7 +2447,7 @@ const buildAndReview = Effect.fn(function* (unit: BuildUnit) {
       if (roundChecks.filesHash) {
         const hashNow = yield* step(`files-after-review-${round}`, { returns: Schema.String }, Effect.promise(async () => {
           const checkDir = isDir(roundChecks.workingDir) ? roundChecks.workingDir : (await trustedCheckout()).targetDir;
-          return filesHash(await checkoutFiles(checkDir));
+          return filesHash(await checkoutFiles(checkDir, false));
         }));
         if (hashNow !== roundChecks.filesHash) {
           checks = { ...roundChecks, state: "failed", reason: [roundChecks.reason, "Files changed after the checks ran, so the checks and the review do not cover what is there now."].filter(Boolean).join(" ") };
@@ -2422,7 +2468,7 @@ const buildAndReview = Effect.fn(function* (unit: BuildUnit) {
     let unreviewed = "";
     if (reviewed) {
       const after = yield* step(named(`files-after-review-${round}`), { returns: Schema.Struct({ names: Schema.Array(Schema.String), sinceChecks: Schema.Boolean }) }, Effect.promise(async () => {
-        const now = await checkoutFiles(reviewed.dir);
+        const now = await checkoutFiles(reviewed.dir, pstack);
         return { names: await namesChanged(reviewed.dir, reviewed.state, now), sinceChecks: roundChecks.filesHash !== "" && filesHash(now) !== roundChecks.filesHash };
       }));
       if (after.names.length > 0 || after.sinceChecks) {
@@ -2509,9 +2555,9 @@ function partUnit(input: PartPayloadT, runId: string, version: number): BuildUni
   const task = [`Part ${part.id} of a larger job: ${part.title}`, "", part.instructions, "", `Files of this part: ${nameFiles(part.files)}`].join("\n");
   const numberedPlan = { ...input.plan, acceptanceCriteria: criteria };
   const found: StrayT[] = [];
-  const watch = strayWatch(found);
-  const id = onOneLine(part.id);
   const pstackRules = input.pstackRules === true;
+  const watch = strayWatch(found, pstackRules);
+  const id = onOneLine(part.id);
   return {
     ctx: {
       runId, version, payload: { project: input.project, task }, depth: input.depth, useWorktree: true,
@@ -2530,7 +2576,7 @@ function partUnit(input: PartPayloadT, runId: string, version: number): BuildUni
     suffix: "", model: input.worker, threadTitle: `${input.worker.model} Build part ${id}: ${input.shortTitle}`,
     brief: [...buildPartStartBlock(part, input.plan.parts.filter((p) => p.id !== part.id)), "", buildSonnetStartBrief(task, numberedPlan, input.verification, input.maxConsults, input.repoSnapshot, true, input.approved.commands, pstackRules), ...formatAttachedSkillsBlock(input.workSkills, input.repoSnapshot.skillsRoot), "", partEndLine(part)].join("\n"),
     watch, stageName: input.stageName, part: { base: input.base, files: part.files },
-    judge: (checks, build) => judgePart(checks, build, part.id, partIds, input.approved.commands),
+    judge: (checks, build) => judgePart(checks, build, part.id, partIds, input.approved.commands, pstackRules),
     reviewBlock: (judged) => [...buildPartReviewBlock(part, input.plan, judged), ...formatStray(found)],
   };
 }
@@ -2668,7 +2714,7 @@ const buildInParts = Effect.fn(function* (job: { ctx: BuildCtx; plan: PlanV10T; 
     if (status === "merged") mergedIds.push(built.part.id);
     else openFindings.push(...built.result.findings);
   };
-  const watch = strayWatch(strays);
+  const watch = strayWatch(strays, pstack);
   const lookAtProject = (label: string, during: string | null) => watch(`stray-project-${label}`, "project folder", during, async () => repoSnapshot.targetDir);
 
   const turnOn = Effect.fn(function* (built: BuiltPart, suffix: string, stageName: string, turn: NonNullable<BuildUnit["turn"]>, brief: string[]) {
@@ -2819,8 +2865,9 @@ const buildInParts = Effect.fn(function* (job: { ctx: BuildCtx; plan: PlanV10T; 
   const lanes = yield* Effect.all(Array.from({ length: count }, (_, k) => lane(k)), { concurrency: count });
   for (const built of prepared.map((_, i) => lanes[i % count][Math.floor(i / count)]).map(record)) yield* merge(built);
 
+  const hasMerged = (id: string) => (pstack ? mergedIds.some((m) => m.trim() === id.trim()) : mergedIds.includes(id));
   for (const part of order.slice(independent.length)) {
-    const missing = part.dependsOn.filter((id) => !mergedIds.includes(id));
+    const missing = part.dependsOn.filter((id) => !hasMerged(id));
     if (missing.length > 0 || merged === null) {
       const worker = order.indexOf(part) % count;
       outcomes.set(part.id, {
@@ -2863,10 +2910,10 @@ const buildInParts = Effect.fn(function* (job: { ctx: BuildCtx; plan: PlanV10T; 
     const reviewer = other ?? models.sol;
     const runChecks = (name: string) => step(name, { returns: ChecksResult }, Effect.promise(async (): Promise<ChecksT> => {
       if (approved.commands.length === 0) return notRun(whyNoneApproved(approved, plan.verificationCommands));
-      const result = await runApprovedChecks(approved.commands, merged!.dir, approved.projectDir);
+      const result = await runApprovedChecks(approved.commands, merged!.dir, approved.projectDir, pstack);
       return { ...result, reason: onOneLine(result.reason) };
     }));
-    const ownerOf = (id: string) => (mergedIds.includes(id) ? builtParts.get(id)! : builtParts.get(mergedIds.at(-1)!)!);
+    const ownerOf = (id: string) => builtParts.get((pstack ? mergedIds.find((m) => m.trim() === id.trim()) : mergedIds.includes(id) ? id : undefined) ?? mergedIds.at(-1)!)!;
     const waitingFor = (command: string) => mergedIds.find((id) => outcomes.get(id)!.waited.some((w) => w.command === command)) ?? mergedIds.at(-1)!;
 
     const fix = Effect.fn(function* (built: BuiltPart, findings: readonly FindingV9T[], failed: ChecksT, summary?: string) {
@@ -2891,7 +2938,7 @@ const buildInParts = Effect.fn(function* (job: { ctx: BuildCtx; plan: PlanV10T; 
         "All parts were merged, and the result was checked as a whole. Your worktree now holds the merged result. Fix what is listed here, in your worktree; change other parts' files only where the fix needs it. Do not commit.",
         "Then submit `status: \"done\"`.", BLOCKED_RULE,
         ...(pstack ? PSTACK_BUILD_RULES : []),
-        ...(summary ? ["", "Review Summary:", summary] : []),
+        ...(pstack && summary ? ["", "Review Summary:", summary] : []),
         ...(failed.state === "failed" ? formatChecks(failed, true) : []),
         ...(findings.length ? ["", "Findings:", formatFindingsV9(findings)] : []),
       ]);
@@ -2918,7 +2965,7 @@ const buildInParts = Effect.fn(function* (job: { ctx: BuildCtx; plan: PlanV10T; 
       if (halted()) break;
       const holder: MergedT = merged!;
       const before = yield* step(`files-before-review-merged-${round}`, { returns: StoredCheckout }, Effect.promise(async () => {
-        const state = await storeFilesInGit(holder.dir);
+        const state = await storeFilesInGit(holder.dir, pstack);
         return state && { dir: holder.dir, state };
       }));
       const snapshot = yield* step(`review-snapshot-merged-${round}`, { returns: RepoSnapshotV5 }, Effect.promise(async () => ({
@@ -2957,7 +3004,7 @@ const buildInParts = Effect.fn(function* (job: { ctx: BuildCtx; plan: PlanV10T; 
       reviewSummary = review.summary;
       const changedSince = before
         ? yield* step(`files-after-review-merged-${round}`, { returns: Schema.Array(Schema.String) }, Effect.promise(async () => {
-            const now = await checkoutFiles(before.dir);
+            const now = await checkoutFiles(before.dir, pstack);
             const names = await namesChanged(before.dir, before.state, now);
             return checks.filesHash !== "" && filesHash(now) !== checks.filesHash && names.length === 0 ? ["which files is not known: after the checks ran"] : names;
           }))
@@ -2983,9 +3030,9 @@ const buildInParts = Effect.fn(function* (job: { ctx: BuildCtx; plan: PlanV10T; 
           const id = waitingFor(checks.runs.find((r) => !r.passed)?.command ?? "");
           if (!byPart.has(id)) byPart.set(id, []);
         }
-        if (byPart.size === 0 && review.verdict !== "approved") byPart.set(mergedIds.at(-1)!, []);
+        if (pstack && byPart.size === 0 && review.verdict !== "approved") byPart.set(mergedIds.at(-1)!, []);
         for (const id of mergedIds.filter((each) => byPart.has(each))) {
-          if (!halted()) yield* fix(builtParts.get(id)!, byPart.get(id)!, checks, review.summary || undefined);
+          if (!halted()) yield* fix(builtParts.get(id)!, byPart.get(id)!, checks, pstack ? review.summary || undefined : undefined);
         }
       }
     }
@@ -3122,10 +3169,10 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
 
       const firstFiles = v8
         ? null
-        : yield* step("files-before-agents", { returns: Schema.NullOr(StoredFiles) }, Effect.promise(async () => (defaultEnv || !repoSnapshot.dirExists ? null : storeFilesInGit(repoSnapshot.targetDir))));
+        : yield* step("files-before-agents", { returns: Schema.NullOr(StoredFiles) }, Effect.promise(async () => (defaultEnv || !repoSnapshot.dirExists ? null : storeFilesInGit(repoSnapshot.targetDir, pstackRules))));
       const stopIfChanged = Effect.fn(function* (stepName: string, stage: string) {
         if (firstFiles === null) return;
-        const changed = yield* step(stepName, { returns: Schema.Array(Schema.String) }, Effect.promise(async () => namesChanged(repoSnapshot.targetDir, firstFiles, await checkoutFiles(repoSnapshot.targetDir))));
+        const changed = yield* step(stepName, { returns: Schema.Array(Schema.String) }, Effect.promise(async () => namesChanged(repoSnapshot.targetDir, firstFiles, await checkoutFiles(repoSnapshot.targetDir, pstackRules))));
         if (changed.length > 0) {
           return yield* stop(`stopped: the project's files changed during ${stage}: ${nameFiles(changed)}. A read-only helper or someone else changed them during that stage. Nothing was undone or deleted. Look at these files, keep or undo the changes, then start again.`);
         }
@@ -3199,7 +3246,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         const optSkills = pickSkills("options");
         const [opusDraftStep, neonPlanAttempt] = yield* Effect.all([
           withinSub(models.opus, agent("plan-draft-opus", draftOpts)),
-          withinSub(models.neon!, agent.try("plan-options-neon", rootAgent(payload.project, models.neon!, defaultEnv, `${models.neon!.model} Plan & Options: ${shortTitle}`, buildNeonPlanOptionsBriefV5(payload.task, scouts, optSkills, repoSnapshot), NeonOptionsResult, "30 minutes"))),
+          withinSub(models.neon!, agent.try("plan-options-neon", rootAgent(payload.project, models.neon!, defaultEnv, `${models.neon!.model} Plan & Options: ${shortTitle}`, buildNeonPlanOptionsBriefV5(payload.task, scouts, optSkills, repoSnapshot, pstackRules), NeonOptionsResult, "30 minutes"))),
         ], { concurrency: 2 });
         opusThread = opusDraftStep.thread;
         neonOptionsUsed = neonPlanAttempt.outcome === "done" ? 1 : 0;
@@ -3227,7 +3274,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
         if (round < maxPlanRounds) {
           let roundOptions: NeonOptionsT | undefined;
           if (factCheck.blockingIssues.length > 0 && models.neonOptions) {
-            const attempt = yield* withinSub(models.neonOptions, agent.try(`options-neon-${round}`, rootAgent(payload.project, models.neonOptions, defaultEnv, `${models.neonOptions.model} Options on Plan Blockers #${round}: ${shortTitle}`, buildNeonFactOptionsBriefV5(payload.task, plan, factCheck, round, pickSkills("options"), repoSnapshot), NeonOptionsResult, "25 minutes")));
+            const attempt = yield* withinSub(models.neonOptions, agent.try(`options-neon-${round}`, rootAgent(payload.project, models.neonOptions, defaultEnv, `${models.neonOptions.model} Options on Plan Blockers #${round}: ${shortTitle}`, buildNeonFactOptionsBriefV5(payload.task, plan, factCheck, round, pickSkills("options"), repoSnapshot, pstackRules), NeonOptionsResult, "25 minutes")));
             if (attempt.outcome === "done") { neonOptionsUsed += 1; roundOptions = attempt.value; }
           }
           const reviseStep = yield* withinSub(models.opus, agent(`plan-revise-${round}`, {
@@ -3250,7 +3297,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       const parts: readonly PartT[] = parallel ? ((plan as PlanV10T).parts ?? []) : [];
       let oneWorkerReason: string | null = null;
       if (parallel) {
-        const reason = () => whyOneWorker({ depth, useWorktree, linked: Boolean(buildEnv || defaultEnv), isGitRepo: repoSnapshot.isGitRepo, workers: models.workers?.length ?? 1, factCheckRounds, factCheck: factCheck as FactCheckV10T, plan: plan as PlanV10T });
+        const reason = () => whyOneWorker({ depth, useWorktree, linked: Boolean(buildEnv || defaultEnv), isGitRepo: repoSnapshot.isGitRepo, workers: models.workers?.length ?? 1, factCheckRounds, factCheck: factCheck as FactCheckV10T, plan: plan as PlanV10T, pstack: pstackRules });
         oneWorkerReason = parts.length === 0 ? reason() : yield* step("split-decision", { returns: Schema.NullOr(Schema.String) }, Effect.promise(async () => reason() ?? (await whyNoTreeMerge(repoSnapshot.targetDir))));
       }
       const workersUsed = parallel && oneWorkerReason === null ? Math.min(models.workers!.length, parts.filter((p) => p.dependsOn.length === 0).length) : 1;
@@ -3283,7 +3330,7 @@ function definePlanBuildReviewV9(version: number, reviewerOrder: readonly Review
       const result = split ?? (yield* buildAndReview({
         ctx, suffix: "", model: models.sonnet, threadTitle: `${models.sonnet.model} Build: ${shortTitle}`,
         brief: [buildSonnetStartBrief(payload.task, numberedPlan, verificationSummary, maxConsults, repoSnapshot, useWorktree, approved.commands, pstackRules), ...formatAttachedSkillsBlock(workSkills, repoSnapshot.skillsRoot)].join("\n"),
-        watch: parallel && !buildEnv && repoSnapshot.isGitRepo ? strayWatch(strays) : null,
+        watch: parallel && !buildEnv && repoSnapshot.isGitRepo ? strayWatch(strays, pstackRules) : null,
         judge: judgeWhole, reviewBlock: () => formatStray(strays),
       }));
 
